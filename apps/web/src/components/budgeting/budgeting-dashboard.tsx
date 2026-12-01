@@ -31,6 +31,23 @@ import {
 } from 'lucide-react';
 import type { RecordModel } from 'pocketbase';
 import { useTheme } from 'next-themes';
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as ChartTooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts';
+import { DiagramEditor } from './diagram-editor';
+import {
+  categoryBreakdown,
+  categoryTrend,
+  filterDiagramTransactions,
+  resolveDiagramDateRange,
+} from './diagrams';
 import type { SidebarTab } from '../sidebar';
 import type { UserProfile } from '../../profile';
 import { apiBaseUrl, apiErrorFromResponse, apiFetch } from '../../api/client';
@@ -54,6 +71,7 @@ import type {
   AssetPosition,
   Budget,
   BudgetData,
+  CustomDiagram,
   Checkpoint,
   Goal,
   GoalContribution,
@@ -221,12 +239,14 @@ function budgetedExpenseAmount(transaction: Transaction) {
 
 function budgetCategoriesForRollover(budgets: Budget[], category: string) {
   const current = category.trim().toLocaleLowerCase();
-  return [...new Map(
-    budgets
-      .map((budget) => budget.category.trim())
-      .filter((name) => name && name.toLocaleLowerCase() !== current)
-      .map((name) => [name.toLocaleLowerCase(), name]),
-  ).values()].sort((a, b) => a.localeCompare(b));
+  return [
+    ...new Map(
+      budgets
+        .map((budget) => budget.category.trim())
+        .filter((name) => name && name.toLocaleLowerCase() !== current)
+        .map((name) => [name.toLocaleLowerCase(), name]),
+    ).values(),
+  ].sort((a, b) => a.localeCompare(b));
 }
 
 function recognizedIncomeAmount(transaction: Transaction) {
@@ -408,8 +428,7 @@ function TransactionRow({
   budgetName?: string;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const categoryLabel =
-    transaction.category === transaction.budgetId ? '' : transaction.category;
+  const categoryLabel = transaction.category === transaction.budgetId ? '' : transaction.category;
   const detailCategory = categoryLabel || budgetName || 'Uncategorized';
   const budgetDetails =
     budgetName && budgetName !== detailCategory ? [`Budget · ${budgetName}`] : [];
@@ -640,11 +659,13 @@ function BudgetLine({
             onClick={onOpen}
             aria-label={`Open ${budget.category} budget and transactions`}
           >
-            {formatMoney(budget.spent)} <em>{budget.unlimited ? '· no limit' : `/ ${formatMoney(budget.limit)}`}</em>
+            {formatMoney(budget.spent)}{' '}
+            <em>{budget.unlimited ? '· no limit' : `/ ${formatMoney(budget.limit)}`}</em>
           </button>
         ) : (
           <span className="budget-line-amount">
-            {formatMoney(budget.spent)} <em>{budget.unlimited ? '· no limit' : `/ ${formatMoney(budget.limit)}`}</em>
+            {formatMoney(budget.spent)}{' '}
+            <em>{budget.unlimited ? '· no limit' : `/ ${formatMoney(budget.limit)}`}</em>
           </span>
         )}
       </div>
@@ -710,7 +731,10 @@ function budgetSpendPace(budget: Budget, today = dateKey(new Date())) {
       dailyLabel: 'average per day',
     };
   }
-  const elapsedDays = Math.max(0, Math.min(daysInPeriod, Math.floor((current - start) / dayMs) + 1));
+  const elapsedDays = Math.max(
+    0,
+    Math.min(daysInPeriod, Math.floor((current - start) / dayMs) + 1),
+  );
   const daysRemaining = Math.max(1, daysInPeriod - elapsedDays + 1);
   const expectedSpent = budget.limit * (elapsedDays / daysInPeriod);
   const availablePerDay = Math.max(0, budget.limit - budget.spent) / daysRemaining;
@@ -961,8 +985,6 @@ type DashboardPeriod =
   | 'last-30-days'
   | 'last-3-months'
   | 'last-6-months';
-type DashboardDiagram =
-  'cash-flow' | 'spending-category' | 'income-expenses' | 'account-balances' | 'net-worth-history';
 type AssetValuation = {
   asset: string;
   position: string;
@@ -971,9 +993,10 @@ type AssetValuation = {
   as_of: string;
 };
 
-function readDashboardDiagram(userId: string): DashboardDiagram {
+function readDashboardDiagram(userId: string): string {
   try {
     const saved = localStorage.getItem(`piggybudget:dashboard-diagram:${userId}`);
+    if (saved?.startsWith('custom:')) return saved;
     if (
       saved === 'cash-flow' ||
       saved === 'spending-category' ||
@@ -1751,6 +1774,92 @@ function FinanceHelper({
   );
 }
 
+function CustomDiagramChart({
+  diagram,
+  data,
+  valuations,
+}: {
+  diagram: CustomDiagram;
+  data: BudgetData;
+  valuations: AssetValuation[];
+}) {
+  const range = resolveDiagramDateRange(diagram);
+  if (!range)
+    return <div className="chart-empty">Choose a valid date range to preview this diagram.</div>;
+  const transactions = filterDiagramTransactions(
+    data.transactions,
+    range,
+    diagram.categories,
+    diagram.accounts,
+  );
+  if (diagram.chartType === 'category-breakdown') {
+    const items = categoryBreakdown(transactions).map(({ category, spent }) => ({
+      label: category,
+      value: spent,
+    }));
+    return (
+      <DashboardMetricBars
+        items={items}
+        tone="expense"
+        emptyMessage="No expenses in this date range."
+      />
+    );
+  }
+  if (diagram.chartType === 'category-trend') {
+    const series = categoryTrend(transactions, range, diagram.categories);
+    const categories = series.length ? Object.keys(series[0].values) : [];
+    if (!categories.length)
+      return <div className="chart-empty">No expenses in this date range.</div>;
+    const colors = ['#5f8d7e', '#d68b5e', '#8e82b9', '#6b9ab8', '#d27984', '#c49a45'];
+    const points = series.map(({ month, values }) => ({ month, ...values }));
+    return (
+      <div style={{ width: '100%', height: 280 }}>
+        <ResponsiveContainer>
+          <LineChart data={points}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="month" />
+            <YAxis />
+            <ChartTooltip />
+            <Legend />
+            {categories.map((category, index) => (
+              <Line key={category} dataKey={category} stroke={colors[index % colors.length]} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    );
+  }
+  if (diagram.chartType === 'cash-flow') {
+    return (
+      <IncomeExpensesChart
+        income={transactions
+          .filter((t) => t.kind === 'income')
+          .reduce((sum, t) => sum + recognizedIncomeAmount(t), 0)}
+        expenses={transactions
+          .filter((t) => t.kind === 'expense')
+          .reduce((sum, t) => sum + t.amount, 0)}
+      />
+    );
+  }
+  const accounts = data.accounts.filter(
+    (account) => !diagram.accounts.length || diagram.accounts.includes(account.id),
+  );
+  return (
+    <NetWorthHistoryChart
+      accounts={accounts}
+      transactions={topLevelTransactions(data.transactions)}
+      checkpoints={data.checkpoints}
+      assets={diagram.accounts.length ? [] : data.assets}
+      assetPositions={diagram.accounts.length ? [] : data.assetPositions}
+      assetGroups={data.assetGroups}
+      valuations={valuations}
+      start={new Date(`${range.startDate}T12:00:00`)}
+      end={new Date(`${range.endDate}T12:00:00`)}
+      period="last-6-months"
+    />
+  );
+}
+
 function DashboardView({
   data,
   userId,
@@ -1784,11 +1893,16 @@ function DashboardView({
   onToggleCleared: (transaction: Transaction) => void;
   onOpenBudget: (budget: Budget) => void;
 }) {
-  const [diagram, setDiagram] = useState<DashboardDiagram>(() => readDashboardDiagram(userId));
+  const [diagram, setDiagram] = useState<string>(() => readDashboardDiagram(userId));
+  const [editor, setEditor] = useState<'new' | 'edit' | null>(null);
+  const selectedCustom = data.diagrams.find((item) => `custom:${item.id}` === diagram);
   const [assetValuations, setAssetValuations] = useState<AssetValuation[]>([]);
   useEffect(() => {
     let cancelled = false;
-    if (!remote || diagram !== 'net-worth-history') {
+    if (
+      !remote ||
+      (diagram !== 'net-worth-history' && selectedCustom?.chartType !== 'net-worth' && !editor)
+    ) {
       setAssetValuations([]);
       return;
     }
@@ -1804,7 +1918,7 @@ function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [data.assets, data.assetPositions, diagram, remote]);
+  }, [data.assets, data.assetPositions, diagram, remote, selectedCustom?.chartType, editor]);
   useEffect(() => {
     try {
       localStorage.setItem(`piggybudget:dashboard-diagram:${userId}`, diagram);
@@ -1842,7 +1956,8 @@ function DashboardView({
   const currentTransactionEntries = data.transactions.filter(
     (transaction) =>
       !transaction.isDraft &&
-      transaction.date >= dateKey(range.start) && transaction.date <= dateKey(range.end),
+      transaction.date >= dateKey(range.start) &&
+      transaction.date <= dateKey(range.end),
   );
   const currentTransactions = topLevelTransactions(currentTransactionEntries);
   const currentCategoryTransactions = currentTransactionEntries.filter(
@@ -1888,7 +2003,7 @@ function DashboardView({
                 aria-label="Dashboard diagram"
                 value={diagram}
                 onChange={(event) => {
-                  setDiagram(event.target.value as DashboardDiagram);
+                  setDiagram(event.target.value);
                 }}
               >
                 <option value="cash-flow">Money in/out</option>
@@ -1896,10 +2011,15 @@ function DashboardView({
                 <option value="income-expenses">Income vs expenses</option>
                 <option value="account-balances">Account balances</option>
                 <option value="net-worth-history">Net worth over time</option>
+                {data.diagrams.map((item) => (
+                  <option key={item.id} value={`custom:${item.id}`}>
+                    {item.title}
+                  </option>
+                ))}
               </AppSelect>
             }
             action={
-              diagram !== 'account-balances' ? (
+              !selectedCustom && diagram !== 'account-balances' ? (
                 <AppSelect
                   className="select-button"
                   aria-label="Chart date range"
@@ -1917,7 +2037,21 @@ function DashboardView({
               ) : undefined
             }
           />
-          {diagram === 'cash-flow' ? (
+          <div className="flex flex-wrap gap-2 mb-3">
+            <button className="button" type="button" onClick={() => setEditor('new')}>
+              + New diagram
+            </button>
+            {selectedCustom && (
+              <button className="button" type="button" onClick={() => setEditor('edit')}>
+                Edit
+              </button>
+            )}
+          </div>
+          {selectedCustom ? (
+            <CustomDiagramChart diagram={selectedCustom} data={data} valuations={assetValuations} />
+          ) : diagram.startsWith('custom:') ? (
+            <div className="chart-empty">Diagram not found. Choose another diagram.</div>
+          ) : diagram === 'cash-flow' ? (
             period === 'last-3-months' || period === 'last-6-months' ? (
               <MonthlyMoneyInOutChart
                 transactions={currentTransactions}
@@ -1955,6 +2089,27 @@ function DashboardView({
           onOpenTransaction={onOpenTransaction}
         />
       </div>
+      {editor && (
+        <DiagramEditor
+          key={editor === 'edit' ? selectedCustom?.id : 'new'}
+          diagram={editor === 'edit' ? selectedCustom : undefined}
+          data={data}
+          onClose={() => setEditor(null)}
+          onSaved={(id) => {
+            setDiagram(`custom:${id}`);
+            setEditor(null);
+            onRefresh();
+          }}
+          onDeleted={() => {
+            setDiagram('cash-flow');
+            setEditor(null);
+            onRefresh();
+          }}
+          preview={(value) => (
+            <CustomDiagramChart diagram={value} data={data} valuations={assetValuations} />
+          )}
+        />
+      )}
       <div className="dashboard-grid dashboard-secondary-grid">
         <section className="panel">
           <SectionHeading
@@ -2931,7 +3086,11 @@ function TransactionsView({
       )}
       <section className="transactions-section">
         <div hidden={selectionMode}>
-          <ObligationsPanel data={data} onRefresh={onRefresh} onOpenTransaction={onOpenTransaction} />
+          <ObligationsPanel
+            data={data}
+            onRefresh={onRefresh}
+            onOpenTransaction={onOpenTransaction}
+          />
           {!data.obligations.length && (
             <MoneyLentPanel
               transactions={data.transactions}
@@ -2984,7 +3143,14 @@ function TransactionsView({
                     </button>
                     {openRecurringMenu === rule.id && (
                       <span className="transaction-row-menu" role="menu">
-                        <button type="button" role="menuitem" onClick={() => { setOpenRecurringMenu(null); onEditRecurringRule(rule); }}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenRecurringMenu(null);
+                            onEditRecurringRule(rule);
+                          }}
+                        >
                           Edit future transactions
                         </button>
                         <button
@@ -3223,7 +3389,8 @@ function TransactionsView({
               ? `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, filtered.length)}`
               : 'Showing 0'}{' '}
             of {filtered.length} filtered transactions ·{' '}
-            {data.transactions.filter((transaction) => !transaction.parentTransactionId).length} total
+            {data.transactions.filter((transaction) => !transaction.parentTransactionId).length}{' '}
+            total
           </span>
           <div className="transaction-footer-actions">
             <button
@@ -4019,9 +4186,10 @@ function BudgetsView({
   }, [viewState, viewStateKey]);
   const range = selectedBudgetRange(monthValue, period);
   const periodName = budgetPeriodLabel(range, period);
-  const carryoverAdjustments = period === 'month'
-    ? budgetCarryoverAdjustments(data.budgets, data.transactions, monthValue)
-    : new Map<string, number>();
+  const carryoverAdjustments =
+    period === 'month'
+      ? budgetCarryoverAdjustments(data.budgets, data.transactions, monthValue)
+      : new Map<string, number>();
   const budgets = data.budgets
     .filter((budget) => Boolean(budget.archived) === showArchived)
     .filter(
@@ -4030,12 +4198,9 @@ function BudgetsView({
         (budget.recurringMonthly || !budget.endDate || budget.endDate >= range.start),
     )
     .map((budget) => {
-      const spendStart = budget.startDate && budget.startDate > range.start
-        ? budget.startDate
-        : range.start;
-      const spendEnd = budget.endDate && budget.endDate < range.end
-        ? budget.endDate
-        : range.end;
+      const spendStart =
+        budget.startDate && budget.startDate > range.start ? budget.startDate : range.start;
+      const spendEnd = budget.endDate && budget.endDate < range.end ? budget.endDate : range.end;
       return {
         ...budget,
         spent: data.transactions
@@ -4065,23 +4230,22 @@ function BudgetsView({
   );
   const categories = categorySpendForRange(data.transactions, data.budgets, range.start, range.end);
   const selectedBudget = budgets.find((budget) => budget.id === selectedBudgetId);
-  const selectedMonth = selectedBudget
-    ? selectedBudgetRange(monthValue, 'month')
-    : null;
-  const selectedBudgetTransactions = selectedBudget && selectedMonth
-    ? data.transactions
-        .filter((transaction) => transaction.kind === 'expense' && !transaction.isDraft)
-        .filter(
-          (transaction) =>
-            transaction.date >= selectedMonth.start && transaction.date <= selectedMonth.end,
-        )
-        .filter((transaction) =>
-          transaction.budgetId
-            ? transaction.budgetId === selectedBudget.id
-            : transaction.category.toLowerCase() === selectedBudget.category.toLowerCase(),
-        )
-        .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
-    : [];
+  const selectedMonth = selectedBudget ? selectedBudgetRange(monthValue, 'month') : null;
+  const selectedBudgetTransactions =
+    selectedBudget && selectedMonth
+      ? data.transactions
+          .filter((transaction) => transaction.kind === 'expense' && !transaction.isDraft)
+          .filter(
+            (transaction) =>
+              transaction.date >= selectedMonth.start && transaction.date <= selectedMonth.end,
+          )
+          .filter((transaction) =>
+            transaction.budgetId
+              ? transaction.budgetId === selectedBudget.id
+              : transaction.category.toLowerCase() === selectedBudget.category.toLowerCase(),
+          )
+          .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+      : [];
   return (
     <>
       <PageHeader
@@ -4166,7 +4330,9 @@ function BudgetsView({
                   key={budget.id}
                   budget={budget}
                   selected={budget.id === selectedBudgetId}
-                  onOpen={() => setSelectedBudgetId(budget.id === selectedBudgetId ? '' : budget.id)}
+                  onOpen={() =>
+                    setSelectedBudgetId(budget.id === selectedBudgetId ? '' : budget.id)
+                  }
                   onEdit={() => onEditBudget(budget)}
                   onArchive={() => onArchiveBudget(budget)}
                   onDelete={() => onDeleteBudget(budget)}
@@ -4224,7 +4390,9 @@ function BudgetsView({
                     onClick={() => onOpenTransaction(transaction)}
                   >
                     <span>
-                      <strong>{transaction.merchant || transaction.description || 'Transaction'}</strong>
+                      <strong>
+                        {transaction.merchant || transaction.description || 'Transaction'}
+                      </strong>
                       <small>{formatDate(transaction.date)}</small>
                     </span>
                     <strong>{formatMoney(budgetedExpenseAmount(transaction))}</strong>
@@ -6188,15 +6356,18 @@ export function BudgetingDashboard({
     'account' | 'transaction' | 'checkpoint' | 'asset' | 'budget' | null
   >(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-  const [editingRecurringRule, setEditingRecurringRule] = useState<RecurringTransaction | null>(null);
+  const [editingRecurringRule, setEditingRecurringRule] = useState<RecurringTransaction | null>(
+    null,
+  );
   const [duplicatingTransaction, setDuplicatingTransaction] = useState<Transaction | null>(null);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
   const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
   const [recordDetailsTarget, setRecordDetailsTarget] = useState<FinanceRecordTarget | null>(null);
   const [pendingDeletions, setPendingDeletions] = useState<PendingDeletion[]>([]);
-  const [recurringDeletePrompt, setRecurringDeletePrompt] =
-    useState<RecurringDeletePrompt | null>(null);
+  const [recurringDeletePrompt, setRecurringDeletePrompt] = useState<RecurringDeletePrompt | null>(
+    null,
+  );
   const [recurringDeleteBusy, setRecurringDeleteBusy] = useState(false);
   useEffect(() => {
     if (!userId || !remote || data.accounts.length > 0) return;
@@ -6374,63 +6545,60 @@ export function BudgetingDashboard({
       finishRecurringDeletePrompt();
     }
   };
-  const deleteRecurringOccurrence = (
-    transaction: Transaction,
-    stopFutureOccurrences: boolean,
-  ) => {
+  const deleteRecurringOccurrence = (transaction: Transaction, stopFutureOccurrences: boolean) => {
     if (!transaction.recurringRuleId) return;
     scheduleDeletion(
       stopFutureOccurrences
         ? `${transaction.merchant} and its future repeats`
         : transaction.merchant,
       async () => {
-      if (stopFutureOccurrences) {
-        const stopResponse = await apiFetch(
-          `/api/finance/recurring_transactions/${transaction.recurringRuleId}`,
-          {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${pb.authStore.token}`,
-              'Content-Type': 'application/json',
+        if (stopFutureOccurrences) {
+          const stopResponse = await apiFetch(
+            `/api/finance/recurring_transactions/${transaction.recurringRuleId}`,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${pb.authStore.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ active: false }),
             },
-            body: JSON.stringify({ active: false }),
-          },
-        );
-        if (!stopResponse.ok) {
-          window.alert((await stopResponse.text()) || 'Could not stop future occurrences.');
+          );
+          if (!stopResponse.ok) {
+            window.alert((await stopResponse.text()) || 'Could not stop future occurrences.');
+            return;
+          }
+        }
+        const response = await apiFetch(`/api/finance/transactions/${transaction.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${pb.authStore.token}` },
+        });
+        if (!response.ok) {
+          if (stopFutureOccurrences) {
+            await apiFetch(`/api/finance/recurring_transactions/${transaction.recurringRuleId}`, {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${pb.authStore.token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ active: true }),
+            });
+          }
+          window.alert((await response.text()) || `Could not delete ${transaction.merchant}.`);
           return;
         }
-      }
-      const response = await apiFetch(`/api/finance/transactions/${transaction.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${pb.authStore.token}` },
-      });
-      if (!response.ok) {
         if (stopFutureOccurrences) {
-          await apiFetch(`/api/finance/recurring_transactions/${transaction.recurringRuleId}`, {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${pb.authStore.token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ active: true }),
-          });
-        }
-        window.alert((await response.text()) || `Could not delete ${transaction.merchant}.`);
-        return;
-      }
-      if (stopFutureOccurrences) {
-        const ruleResponse = await apiFetch(
-          `/api/finance/recurring_transactions/${transaction.recurringRuleId}`,
-          { method: 'DELETE', headers: { Authorization: `Bearer ${pb.authStore.token}` } },
-        );
-        if (!ruleResponse.ok) {
-          window.alert(
-            'This transaction was deleted and future occurrences were stopped, but the paused schedule could not be removed.',
+          const ruleResponse = await apiFetch(
+            `/api/finance/recurring_transactions/${transaction.recurringRuleId}`,
+            { method: 'DELETE', headers: { Authorization: `Bearer ${pb.authStore.token}` } },
           );
+          if (!ruleResponse.ok) {
+            window.alert(
+              'This transaction was deleted and future occurrences were stopped, but the paused schedule could not be removed.',
+            );
+          }
         }
-      }
-      onRefresh();
+        onRefresh();
       },
     );
     finishRecurringDeletePrompt();
@@ -6581,7 +6749,10 @@ export function BudgetingDashboard({
         onRenameReceivable={renameReceivable}
         onDeleteTransactionsBatch={deleteTransactionsBatch}
         onDeleteRecurringRule={(rule) => setRecurringDeletePrompt({ kind: 'schedule', rule })}
-        onEditRecurringRule={(rule) => { setEditingRecurringRule(rule); setComposer('transaction'); }}
+        onEditRecurringRule={(rule) => {
+          setEditingRecurringRule(rule);
+          setComposer('transaction');
+        }}
         onRefresh={onRefresh}
         transactionSearchTerm={transactionSearchTerm}
         onTransactionSearchHandled={onTransactionSearchHandled}
@@ -6675,7 +6846,9 @@ export function BudgetingDashboard({
                   className="button button-quiet"
                   type="button"
                   disabled={recurringDeleteBusy}
-                  onClick={() => deleteRecurringOccurrence(recurringDeletePrompt.transaction, false)}
+                  onClick={() =>
+                    deleteRecurringOccurrence(recurringDeletePrompt.transaction, false)
+                  }
                 >
                   Delete this one
                 </button>
@@ -7279,7 +7452,11 @@ function SettingsView({
                   <br />
                   Notifications · {preferences.notifications ? 'On' : 'Off'}
                 </p>
-                <button className="text-button" type="button" onClick={() => setPreferencesOpen(true)}>
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => setPreferencesOpen(true)}
+                >
                   Manage preferences <ArrowRight size={14} />
                 </button>
               </div>
@@ -7419,9 +7596,7 @@ function FinanceRecordDetails({
             {transaction.budgetId && (
               <DetailRow
                 label="Budget"
-                value={
-                  budgetNameForId(data.budgets, transaction.budgetId) ?? 'Unavailable'
-                }
+                value={budgetNameForId(data.budgets, transaction.budgetId) ?? 'Unavailable'}
               />
             )}
             {transaction.note && <DetailRow label="Note" value={transaction.note} />}
@@ -7440,10 +7615,15 @@ function FinanceRecordDetails({
           <dl className="transaction-detail-list">
             <DetailRow label="Category" value={budget.category} />
             <DetailRow label="Spent" value={formatMoney(budget.spent)} />
-            <DetailRow label="Limit" value={budget.unlimited ? 'Unlimited' : formatMoney(budget.limit)} />
+            <DetailRow
+              label="Limit"
+              value={budget.unlimited ? 'Unlimited' : formatMoney(budget.limit)}
+            />
             <DetailRow
               label="Remaining"
-              value={budget.unlimited ? 'No spending cap' : formatMoney(budget.limit - budget.spent)}
+              value={
+                budget.unlimited ? 'No spending cap' : formatMoney(budget.limit - budget.spent)
+              }
             />
           </dl>
         )}
@@ -7863,26 +8043,43 @@ function ProfileSettingsDialog({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [linkedProviders, setLinkedProviders] = useState<Array<{ provider: string; id: string }>>([]);
-  const [availableProviders, setAvailableProviders] = useState<Array<{ name: string; displayName?: string }>>([]);
+  const [linkedProviders, setLinkedProviders] = useState<Array<{ provider: string; id: string }>>(
+    [],
+  );
+  const [availableProviders, setAvailableProviders] = useState<
+    Array<{ name: string; displayName?: string }>
+  >([]);
   const [linkPassword, setLinkPassword] = useState('');
   const [recoverySent, setRecoverySent] = useState(false);
   const requiresCurrentPassword = email.trim() !== profile.email || Boolean(newPassword);
 
   useEffect(() => {
-    void Promise.all([pb.collection('users').listExternalAuths(userId), pb.collection('users').listAuthMethods()])
+    void Promise.all([
+      pb.collection('users').listExternalAuths(userId),
+      pb.collection('users').listAuthMethods(),
+    ])
       .then(([linked, methods]) => {
-        setLinkedProviders(linked.map((item) => ({ provider: String(item.provider), id: item.id })));
+        setLinkedProviders(
+          linked.map((item) => ({ provider: String(item.provider), id: item.id })),
+        );
         setAvailableProviders(enabledSsoProviders(methods));
-      }).catch(() => setError('Could not load connected sign-in methods.'));
+      })
+      .catch(() => setError('Could not load connected sign-in methods.'));
   }, [userId]);
 
   async function connectProvider(provider: string) {
     setError('');
     try {
-      const result = await pb.send('/api/me/sso/link-intent', { method: 'POST', body: { password: linkPassword } }) as { intent: string };
-      await pb.collection('users').authWithOAuth2({ provider, headers: { 'X-PiggyBudget-Link-Intent': result.intent } });
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not link sign-in method.'); }
+      const result = (await pb.send('/api/me/sso/link-intent', {
+        method: 'POST',
+        body: { password: linkPassword },
+      })) as { intent: string };
+      await pb
+        .collection('users')
+        .authWithOAuth2({ provider, headers: { 'X-PiggyBudget-Link-Intent': result.intent } });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not link sign-in method.');
+    }
   }
 
   async function unlinkProvider(provider: string) {
@@ -7891,16 +8088,23 @@ function ProfileSettingsDialog({
       await pb.collection('users').unlinkExternalAuth(userId, provider);
       const updated = await pb.collection('users').listExternalAuths(userId);
       setLinkedProviders(updated.map((item) => ({ provider: String(item.provider), id: item.id })));
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not unlink sign-in method.'); }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not unlink sign-in method.');
+    }
   }
 
   async function recoverPassword() {
-    if (!email.trim()) { setError('Add an email address before requesting password recovery.'); return; }
+    if (!email.trim()) {
+      setError('Add an email address before requesting password recovery.');
+      return;
+    }
     try {
       await pb.collection('users').requestPasswordReset(email.trim());
       setRecoverySent(true);
       setError('');
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not request password recovery.'); }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not request password recovery.');
+    }
   }
 
   const save = async (event: React.FormEvent) => {
@@ -8023,12 +8227,60 @@ function ProfileSettingsDialog({
       </form>
       <section className="composer-card" aria-label="Connected sign-in methods">
         <h3>Connected sign-in methods</h3>
-        {linkedProviders.map((item) => <div key={item.id} className="settings-message"><span>{item.provider}</span><button className="button" type="button" disabled={linkedProviders.length <= 1} onClick={() => void unlinkProvider(item.provider)}>Disconnect</button></div>)}
-        {availableProviders.some((item) => !linkedProviders.some((linked) => linked.provider === item.name)) && <label>Current password<input type="password" autoComplete="current-password" value={linkPassword} onChange={(event) => setLinkPassword(event.target.value)} /></label>}
-        {availableProviders.filter((item) => !linkedProviders.some((linked) => linked.provider === item.name)).map((item) => <button className="button" type="button" key={item.name} onClick={() => void connectProvider(item.name)}>Connect {item.displayName || item.name}</button>)}
-        {availableProviders.some((item) => !linkedProviders.some((linked) => linked.provider === item.name)) && <button className="button" type="button" onClick={() => void recoverPassword()}>Set or reset password by email</button>}
-        {recoverySent && <p role="status">If the address can recover an account, a password reset email will arrive. Set a password, then return to link the provider.</p>}
-        <small>Connecting a provider requires your current password. Keep at least one identity linked.</small>
+        {linkedProviders.map((item) => (
+          <div key={item.id} className="settings-message">
+            <span>{item.provider}</span>
+            <button
+              className="button"
+              type="button"
+              disabled={linkedProviders.length <= 1}
+              onClick={() => void unlinkProvider(item.provider)}
+            >
+              Disconnect
+            </button>
+          </div>
+        ))}
+        {availableProviders.some(
+          (item) => !linkedProviders.some((linked) => linked.provider === item.name),
+        ) && (
+          <label>
+            Current password
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={linkPassword}
+              onChange={(event) => setLinkPassword(event.target.value)}
+            />
+          </label>
+        )}
+        {availableProviders
+          .filter((item) => !linkedProviders.some((linked) => linked.provider === item.name))
+          .map((item) => (
+            <button
+              className="button"
+              type="button"
+              key={item.name}
+              onClick={() => void connectProvider(item.name)}
+            >
+              Connect {item.displayName || item.name}
+            </button>
+          ))}
+        {availableProviders.some(
+          (item) => !linkedProviders.some((linked) => linked.provider === item.name),
+        ) && (
+          <button className="button" type="button" onClick={() => void recoverPassword()}>
+            Set or reset password by email
+          </button>
+        )}
+        {recoverySent && (
+          <p role="status">
+            If the address can recover an account, a password reset email will arrive. Set a
+            password, then return to link the provider.
+          </p>
+        )}
+        <small>
+          Connecting a provider requires your current password. Keep at least one identity linked.
+        </small>
       </section>
     </div>
   );
@@ -8414,7 +8666,8 @@ function FinanceComposer({
   const [accountType, setAccountType] = useState('Checking');
   const [currency, setCurrency] = useState(readPreferences().currency);
   const [date, setDate] = useState(
-    recurringRule?.nextDate ?? transaction?.date ??
+    recurringRule?.nextDate ??
+      transaction?.date ??
       asset?.purchaseDate ??
       budgetRecord?.startDate ??
       new Date().toISOString().slice(0, 10),
@@ -8426,15 +8679,17 @@ function FinanceComposer({
     recurringRule
       ? String(Math.abs(recurringRule.amount))
       : transaction
-      ? String(transaction.amount)
-      : asset
-        ? String(asset.value)
-        : budgetRecord
-          ? String(budgetRecord.limit)
-          : '',
+        ? String(transaction.amount)
+        : asset
+          ? String(asset.value)
+          : budgetRecord
+            ? String(budgetRecord.limit)
+            : '',
   );
   const [budgetUnlimited, setBudgetUnlimited] = useState(Boolean(budgetRecord?.unlimited));
-  const [budgetRecurringMonthly, setBudgetRecurringMonthly] = useState(Boolean(budgetRecord?.recurringMonthly));
+  const [budgetRecurringMonthly, setBudgetRecurringMonthly] = useState(
+    Boolean(budgetRecord?.recurringMonthly),
+  );
   const [surplusAction, setSurplusAction] = useState<NonNullable<Budget['surplusAction']>>(
     budgetRecord?.surplusAction ?? 'none',
   );
@@ -8447,7 +8702,9 @@ function FinanceComposer({
     budgetRecord?.color ?? budgetColorPalette[0].value,
   );
   const [payee, setPayee] = useState(recurringRule?.merchant ?? transaction?.merchant ?? '');
-  const [type, setType] = useState<TransactionKind>(recurringRule?.kind ?? transaction?.kind ?? 'expense');
+  const [type, setType] = useState<TransactionKind>(
+    recurringRule?.kind ?? transaction?.kind ?? 'expense',
+  );
   const [bulkJsonOpen, setBulkJsonOpen] = useState(false);
   const [bulkJson, setBulkJson] = useState('');
   const [adjustmentDirection, setAdjustmentDirection] = useState<'increase' | 'decrease'>(
@@ -8477,20 +8734,28 @@ function FinanceComposer({
   );
   const [repeatInterval, setRepeatInterval] = useState(String(recurringRule?.interval ?? 1));
   const [repeatEndDate, setRepeatEndDate] = useState(recurringRule?.endDate ?? '');
-  const [note, setNote] = useState(recurringRule?.note ?? transaction?.note ?? asset?.notes ?? budgetRecord?.notes ?? '');
-  const [description, setDescription] = useState(recurringRule?.description ?? transaction?.description ?? '');
+  const [note, setNote] = useState(
+    recurringRule?.note ?? transaction?.note ?? asset?.notes ?? budgetRecord?.notes ?? '',
+  );
+  const [description, setDescription] = useState(
+    recurringRule?.description ?? transaction?.description ?? '',
+  );
   const [receivable] = useState(recurringRule?.receivable ?? transaction?.receivable ?? '');
   const [purchaseTransaction, setPurchaseTransaction] = useState(asset?.purchaseTransaction ?? '');
-  const [category, setCategory] = useState(recurringRule?.category ?? transaction?.category ?? budgetRecord?.category ?? '');
-  const categoryOptions = [...new Map(
-    [
-      ...data.budgets.map((item) => item.category),
-      ...data.transactions.map((item) => item.category),
-    ]
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .map((item) => [item.toLocaleLowerCase(), item]),
-  ).values()].sort((a, b) => a.localeCompare(b));
+  const [category, setCategory] = useState(
+    recurringRule?.category ?? transaction?.category ?? budgetRecord?.category ?? '',
+  );
+  const categoryOptions = [
+    ...new Map(
+      [
+        ...data.budgets.map((item) => item.category),
+        ...data.transactions.map((item) => item.category),
+      ]
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .map((item) => [item.toLocaleLowerCase(), item]),
+    ).values(),
+  ].sort((a, b) => a.localeCompare(b));
   const [budget, setBudget] = useState(recurringRule?.budgetId ?? transaction?.budgetId ?? '');
   const [tags, setTags] = useState((recurringRule?.tags ?? transaction?.tags)?.join(', ') ?? '');
   const [receipt, setReceipt] = useState(transaction?.receipt ?? '');
@@ -8685,7 +8950,7 @@ function FinanceComposer({
         setError(
           debtSide === 'payable'
             ? 'Debt amount must be greater than zero and no more than the transaction amount.'
-            : 'Debt amount must be greater than zero.'
+            : 'Debt amount must be greater than zero.',
         );
         return;
       }
@@ -8713,11 +8978,12 @@ function FinanceComposer({
               recurring_monthly: !isUnlimitedBudget && budgetRecurringMonthly,
               color: budgetColor,
               start_date: isUnlimitedBudget ? '' : `${date.slice(0, 7)}-01`,
-              end_date: isUnlimitedBudget || budgetRecurringMonthly
-                ? ''
-                : new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0))
-                    .toISOString()
-                    .slice(0, 10),
+              end_date:
+                isUnlimitedBudget || budgetRecurringMonthly
+                  ? ''
+                  : new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0))
+                      .toISOString()
+                      .slice(0, 10),
               notes: note,
               surplus_action: isUnlimitedBudget ? 'none' : surplusAction,
               surplus_target: !isUnlimitedBudget && surplusAction === 'push' ? surplusTarget : '',
@@ -8808,17 +9074,17 @@ function FinanceComposer({
           ? undefined
           : recurringRule
             ? recurringRule.id
-          : isTransfer
-            ? duplicate
-              ? undefined
-              : transaction?.transferId
-            : kind === 'transaction'
-              ? transactionEditId(transaction, duplicate, savedTransactionId)
-              : kind === 'asset'
-                ? asset?.id
-                : kind === 'budget'
-                  ? budgetRecord?.id
-                  : undefined;
+            : isTransfer
+              ? duplicate
+                ? undefined
+                : transaction?.transferId
+              : kind === 'transaction'
+                ? transactionEditId(transaction, duplicate, savedTransactionId)
+                : kind === 'asset'
+                  ? asset?.id
+                  : kind === 'budget'
+                    ? budgetRecord?.id
+                    : undefined;
       if (kind === 'transaction' && pictureFiles.length && !saveAsDraft) {
         validateTransactionFiles(pictureFiles);
       }
@@ -9294,12 +9560,10 @@ function FinanceComposer({
                 { value: 'expense', label: 'Expense' },
                 { value: 'income', label: 'Income' },
                 { value: 'adjustment', label: 'Adjustment' },
-                ...((duplicate || !transaction || transaction.kind === 'transfer')
+                ...(duplicate || !transaction || transaction.kind === 'transfer'
                   ? [{ value: 'transfer', label: 'Transfer' }]
                   : []),
-                ...(!transaction && !duplicate
-                  ? [{ value: 'bulk-json', label: 'Bulk JSON' }]
-                  : []),
+                ...(!transaction && !duplicate ? [{ value: 'bulk-json', label: 'Bulk JSON' }] : []),
               ].map((tab) => (
                 <button
                   key={tab.value}
@@ -9355,475 +9619,486 @@ function FinanceComposer({
             )}
             {!bulkJsonOpen && (
               <>
-            {type !== 'transfer' && (
-              <label>
-                Payee or source
-                <input
-                  value={payee}
-                  onChange={(event) => setPayee(event.target.value)}
-                  placeholder="e.g. Grocery store"
-                />
-              </label>
-            )}
-            <label>
-              {type === 'transfer' ? 'From account' : 'Account'}
-              <AppSelect
-                required
-                value={account}
-                onChange={(event) => {
-                  const nextAccount = event.target.value;
-                  setAccount(nextAccount);
-                  if (nextAccount === destinationAccount) {
-                    setDestinationAccount(
-                      availableAccounts.find((item) => item.id !== nextAccount)?.id ?? '',
-                    );
-                  }
-                }}
-              >
-                {availableAccounts.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} · {item.type}
-                  </option>
-                ))}
-              </AppSelect>
-            </label>
-            <label>
-              {splitting ? 'Parent transaction total' : 'Amount'}
-              <input
-                required
-                min="0"
-                step="0.01"
-                type="number"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-                placeholder="0.00"
-              />
-            </label>
-            <label>
-              Date
-              <input
-                required
-                type="date"
-                value={date}
-                onChange={(event) => setDate(event.target.value)}
-              />
-            </label>
-            {(!transaction || duplicate) && (type === 'expense' || type === 'income') && (
-              <>
-                <label className="transaction-repeat-toggle">
-                  <input
-                    type="checkbox"
-                    checked={trackAsDebt}
-                    onChange={(event) => {
-                      setTrackAsDebt(event.target.checked);
-                      if (event.target.checked) setSplitting(false);
-                    }}
-                  />
-                  {type === 'expense' ? 'Someone owes me money' : 'I owe someone money'}
-                </label>
-                {trackAsDebt && (
-                  <>
-                    <label>
-                      Person or organization
-                      <input
-                        required
-                        value={debtParty}
-                        onChange={(event) => setDebtParty(event.target.value)}
-                        placeholder="e.g. Alex"
-                      />
-                    </label>
-                    <label>
-                      Amount owed <span className="optional-label">Optional</span>
-                      <input
-                        type="number"
-                        min="0.01"
-                        max={amount || undefined}
-                        step="0.01"
-                        value={debtAmount}
-                        onChange={(event) => setDebtAmount(event.target.value)}
-                        placeholder={amount || '0.00'}
-                      />
-                    </label>
-                    <label>
-                      Due date <span className="optional-label">Optional</span>
-                      <input
-                        type="date"
-                        value={debtDueDate}
-                        onChange={(event) => setDebtDueDate(event.target.value)}
-                      />
-                    </label>
-                  </>
+                {type !== 'transfer' && (
+                  <label>
+                    Payee or source
+                    <input
+                      value={payee}
+                      onChange={(event) => setPayee(event.target.value)}
+                      placeholder="e.g. Grocery store"
+                    />
+                  </label>
                 )}
-              </>
-            )}
-            {(!transaction || duplicate) && !recurringRule && type !== 'transfer' && (
-              <label className="transaction-repeat-toggle">
-                <input
-                  type="checkbox"
-                  checked={repeat}
-                  onChange={(event) => {
-                    setRepeat(event.target.checked);
-                    if (event.target.checked) {
-                      setTrackAsDebt(false);
-                      setSplitting(false);
-                    }
-                  }}
-                />
-                Repeat this transaction
-              </label>
-            )}
-            {(type === 'expense' || type === 'income') &&
-              (duplicate || !transaction || Boolean(transaction.subtransactions?.length)) && (
-                <label className="transaction-repeat-toggle">
-                  <input
-                    type="checkbox"
-                    checked={splitting}
-                    disabled={!duplicate && Boolean(transaction?.subtransactions?.length)}
+                <label>
+                  {type === 'transfer' ? 'From account' : 'Account'}
+                  <AppSelect
+                    required
+                    value={account}
                     onChange={(event) => {
-                      setSplitting(event.target.checked);
-                      if (event.target.checked) {
-                        setTrackAsDebt(false);
-                        setRepeat(false);
+                      const nextAccount = event.target.value;
+                      setAccount(nextAccount);
+                      if (nextAccount === destinationAccount) {
+                        setDestinationAccount(
+                          availableAccounts.find((item) => item.id !== nextAccount)?.id ?? '',
+                        );
                       }
                     }}
-                  />
-                  Split into subtransactions
+                  >
+                    {availableAccounts.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} · {item.type}
+                      </option>
+                    ))}
+                  </AppSelect>
                 </label>
-              )}
-            {splitting && (
-              <section
-                className="transaction-split-editor"
-                aria-label="Transaction subtransactions"
-              >
-                <div>
-                  <strong>Break the parent transaction into items</strong>
-                  <small>
-                    Items total{' '}
-                    {formatMoney(
-                      splitLines.reduce((sum, split) => sum + (Number(split.amount) || 0), 0),
+                <label>
+                  {splitting ? 'Parent transaction total' : 'Amount'}
+                  <input
+                    required
+                    min="0"
+                    step="0.01"
+                    type="number"
+                    value={amount}
+                    onChange={(event) => setAmount(event.target.value)}
+                    placeholder="0.00"
+                  />
+                </label>
+                <label>
+                  Date
+                  <input
+                    required
+                    type="date"
+                    value={date}
+                    onChange={(event) => setDate(event.target.value)}
+                  />
+                </label>
+                {(!transaction || duplicate) && (type === 'expense' || type === 'income') && (
+                  <>
+                    <label className="transaction-repeat-toggle">
+                      <input
+                        type="checkbox"
+                        checked={trackAsDebt}
+                        onChange={(event) => {
+                          setTrackAsDebt(event.target.checked);
+                          if (event.target.checked) setSplitting(false);
+                        }}
+                      />
+                      {type === 'expense' ? 'Someone owes me money' : 'I owe someone money'}
+                    </label>
+                    {trackAsDebt && (
+                      <>
+                        <label>
+                          Person or organization
+                          <input
+                            required
+                            value={debtParty}
+                            onChange={(event) => setDebtParty(event.target.value)}
+                            placeholder="e.g. Alex"
+                          />
+                        </label>
+                        <label>
+                          Amount owed <span className="optional-label">Optional</span>
+                          <input
+                            type="number"
+                            min="0.01"
+                            max={amount || undefined}
+                            step="0.01"
+                            value={debtAmount}
+                            onChange={(event) => setDebtAmount(event.target.value)}
+                            placeholder={amount || '0.00'}
+                          />
+                        </label>
+                        <label>
+                          Due date <span className="optional-label">Optional</span>
+                          <input
+                            type="date"
+                            value={debtDueDate}
+                            onChange={(event) => setDebtDueDate(event.target.value)}
+                          />
+                        </label>
+                      </>
                     )}
-                    {' of '}
-                    {formatMoney(Number(amount) || 0)}
-                  </small>
-                </div>
-                {splitLines.map((split, index) => (
-                  <div className="transaction-split-row" key={index}>
-                    <label>
-                      Item name
-                      <input
-                        required
-                        value={split.name}
-                        onChange={(event) =>
-                          setSplitLines((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index ? { ...item, name: event.target.value } : item,
-                            ),
-                          )
+                  </>
+                )}
+                {(!transaction || duplicate) && !recurringRule && type !== 'transfer' && (
+                  <label className="transaction-repeat-toggle">
+                    <input
+                      type="checkbox"
+                      checked={repeat}
+                      onChange={(event) => {
+                        setRepeat(event.target.checked);
+                        if (event.target.checked) {
+                          setTrackAsDebt(false);
+                          setSplitting(false);
                         }
-                        placeholder="e.g. Ferrari"
-                      />
-                    </label>
-                    <label>
-                      Amount
+                      }}
+                    />
+                    Repeat this transaction
+                  </label>
+                )}
+                {(type === 'expense' || type === 'income') &&
+                  (duplicate || !transaction || Boolean(transaction.subtransactions?.length)) && (
+                    <label className="transaction-repeat-toggle">
                       <input
-                        required
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        value={split.amount}
-                        onChange={(event) =>
-                          setSplitLines((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index ? { ...item, amount: event.target.value } : item,
-                            ),
-                          )
-                        }
+                        type="checkbox"
+                        checked={splitting}
+                        disabled={!duplicate && Boolean(transaction?.subtransactions?.length)}
+                        onChange={(event) => {
+                          setSplitting(event.target.checked);
+                          if (event.target.checked) {
+                            setTrackAsDebt(false);
+                            setRepeat(false);
+                          }
+                        }}
                       />
+                      Split into subtransactions
                     </label>
-                    <label>
-                      Category <span className="optional-label">Optional</span>
-                      <input
-                        value={split.category}
-                        onChange={(event) =>
-                          setSplitLines((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index
-                                ? { ...item, category: event.target.value }
-                                : item,
-                            ),
-                          )
-                        }
-                        placeholder="e.g. Transport"
-                      />
-                    </label>
-                    <label>
-                      Budget
-                      <AppSelect
-                        value={split.budget}
-                        onChange={(event) =>
-                          setSplitLines((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index ? { ...item, budget: event.target.value } : item,
-                            ),
-                          )
+                  )}
+                {splitting && (
+                  <section
+                    className="transaction-split-editor"
+                    aria-label="Transaction subtransactions"
+                  >
+                    <div>
+                      <strong>Break the parent transaction into items</strong>
+                      <small>
+                        Items total{' '}
+                        {formatMoney(
+                          splitLines.reduce((sum, split) => sum + (Number(split.amount) || 0), 0),
+                        )}
+                        {' of '}
+                        {formatMoney(Number(amount) || 0)}
+                      </small>
+                    </div>
+                    {splitLines.map((split, index) => (
+                      <div className="transaction-split-row" key={index}>
+                        <label>
+                          Item name
+                          <input
+                            required
+                            value={split.name}
+                            onChange={(event) =>
+                              setSplitLines((current) =>
+                                current.map((item, itemIndex) =>
+                                  itemIndex === index
+                                    ? { ...item, name: event.target.value }
+                                    : item,
+                                ),
+                              )
+                            }
+                            placeholder="e.g. Ferrari"
+                          />
+                        </label>
+                        <label>
+                          Amount
+                          <input
+                            required
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={split.amount}
+                            onChange={(event) =>
+                              setSplitLines((current) =>
+                                current.map((item, itemIndex) =>
+                                  itemIndex === index
+                                    ? { ...item, amount: event.target.value }
+                                    : item,
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                        <label>
+                          Category <span className="optional-label">Optional</span>
+                          <input
+                            value={split.category}
+                            onChange={(event) =>
+                              setSplitLines((current) =>
+                                current.map((item, itemIndex) =>
+                                  itemIndex === index
+                                    ? { ...item, category: event.target.value }
+                                    : item,
+                                ),
+                              )
+                            }
+                            placeholder="e.g. Transport"
+                          />
+                        </label>
+                        <label>
+                          Budget
+                          <AppSelect
+                            value={split.budget}
+                            onChange={(event) =>
+                              setSplitLines((current) =>
+                                current.map((item, itemIndex) =>
+                                  itemIndex === index
+                                    ? { ...item, budget: event.target.value }
+                                    : item,
+                                ),
+                              )
+                            }
+                          >
+                            <option value="">No budget</option>
+                            {data.budgets
+                              .filter((item) => !item.archived)
+                              .map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.category}
+                                </option>
+                              ))}
+                          </AppSelect>
+                        </label>
+                        {splitLines.length > 2 && (
+                          <button
+                            className="icon-button"
+                            type="button"
+                            aria-label={`Remove subtransaction ${index + 1}`}
+                            onClick={() =>
+                              setSplitLines((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index),
+                              )
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {splitLines.length < 20 && (
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() =>
+                          setSplitLines((current) => [
+                            ...current,
+                            { name: '', amount: '', category: '', budget: '' },
+                          ])
                         }
                       >
-                        <option value="">No budget</option>
-                        {data.budgets
-                          .filter((item) => !item.archived)
+                        <Plus size={14} /> Add subtransaction
+                      </button>
+                    )}
+                  </section>
+                )}
+                {repeat && (
+                  <>
+                    <label>
+                      Repeat every
+                      <div className="transaction-date-filters">
+                        <input
+                          required
+                          type="number"
+                          min="1"
+                          max="365"
+                          step="1"
+                          value={repeatInterval}
+                          onChange={(event) => setRepeatInterval(event.target.value)}
+                        />
+                        <AppSelect
+                          value={repeatFrequency}
+                          onChange={(event) =>
+                            setRepeatFrequency(event.target.value as typeof repeatFrequency)
+                          }
+                        >
+                          <option value="daily">days</option>
+                          <option value="weekly">weeks</option>
+                          <option value="monthly">months</option>
+                          <option value="yearly">years</option>
+                        </AppSelect>
+                      </div>
+                    </label>
+                    <label>
+                      Stop after (optional)
+                      <input
+                        type="date"
+                        min={date}
+                        value={repeatEndDate}
+                        onChange={(event) => setRepeatEndDate(event.target.value)}
+                      />
+                    </label>
+                    <p className="page-description">
+                      {recurringRule
+                        ? `This and future transactions will use the new settings from ${formatDate(date)}. Existing transactions stay as recorded.`
+                        : `The first transaction is created on ${formatDate(date)}.`}
+                    </p>
+                  </>
+                )}
+                {type === 'transfer' ? (
+                  <>
+                    <label>
+                      To account
+                      <AppSelect
+                        required
+                        value={destinationAccount}
+                        onChange={(event) => setDestinationAccount(event.target.value)}
+                      >
+                        <option value="">Choose account</option>
+                        {availableAccounts
+                          .filter((item) => item.id !== account)
                           .map((item) => (
                             <option key={item.id} value={item.id}>
-                              {item.category}
+                              {item.name}
                             </option>
                           ))}
                       </AppSelect>
                     </label>
-                    {splitLines.length > 2 && (
-                      <button
-                        className="icon-button"
-                        type="button"
-                        aria-label={`Remove subtransaction ${index + 1}`}
-                        onClick={() =>
-                          setSplitLines((current) =>
-                            current.filter((_, itemIndex) => itemIndex !== index),
-                          )
-                        }
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {splitLines.length < 20 && (
-                  <button
-                    className="text-button"
-                    type="button"
-                    onClick={() =>
-                      setSplitLines((current) => [
-                        ...current,
-                        { name: '', amount: '', category: '', budget: '' },
-                      ])
-                    }
-                  >
-                    <Plus size={14} /> Add subtransaction
-                  </button>
-                )}
-              </section>
-            )}
-            {repeat && (
-              <>
-                <label>
-                  Repeat every
-                  <div className="transaction-date-filters">
-                    <input
-                      required
-                      type="number"
-                      min="1"
-                      max="365"
-                      step="1"
-                      value={repeatInterval}
-                      onChange={(event) => setRepeatInterval(event.target.value)}
-                    />
-                    <AppSelect
-                      value={repeatFrequency}
-                      onChange={(event) =>
-                        setRepeatFrequency(event.target.value as typeof repeatFrequency)
-                      }
-                    >
-                      <option value="daily">days</option>
-                      <option value="weekly">weeks</option>
-                      <option value="monthly">months</option>
-                      <option value="yearly">years</option>
-                    </AppSelect>
-                  </div>
-                </label>
-                <label>
-                  Stop after (optional)
-                  <input
-                    type="date"
-                    min={date}
-                    value={repeatEndDate}
-                    onChange={(event) => setRepeatEndDate(event.target.value)}
-                  />
-                </label>
-                <p className="page-description">
-                  {recurringRule
-                    ? `This and future transactions will use the new settings from ${formatDate(date)}. Existing transactions stay as recorded.`
-                    : `The first transaction is created on ${formatDate(date)}.`}
-                </p>
-              </>
-            )}
-            {type === 'transfer' ? (
-              <>
-                <label>
-                  To account
-                  <AppSelect
-                    required
-                    value={destinationAccount}
-                    onChange={(event) => setDestinationAccount(event.target.value)}
-                  >
-                    <option value="">Choose account</option>
-                    {availableAccounts
-                      .filter((item) => item.id !== account)
-                      .map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name}
-                        </option>
-                      ))}
-                  </AppSelect>
-                </label>
-                <p className="page-description">Both account balances update together.</p>
-              </>
-            ) : (
-              <>
-                {type === 'adjustment' && (
-                  <label>
-                    Adjustment
-                    <AppSelect
-                      value={adjustmentDirection}
-                      onChange={(event) =>
-                        setAdjustmentDirection(event.target.value as 'increase' | 'decrease')
-                      }
-                    >
-                      <option value="increase">Increase account balance</option>
-                      <option value="decrease">Decrease account balance</option>
-                    </AppSelect>
-                  </label>
-                )}
-                <label>
-                  Description
-                  <input
-                    value={description}
-                    onChange={(event) => setDescription(event.target.value)}
-                    placeholder="Details for receipt matching or later review"
-                  />
-                </label>
-                {!splitting && (
-                  <>
-                    <div className="transaction-category-field">
-                      <span>Category</span>
-                      <TransactionCategoryInput
-                        value={category}
-                        options={categoryOptions}
-                        onChange={setCategory}
-                      />
-                    </div>
-                    <label>
-                      Budget bucket
-                      <AppSelect value={budget} onChange={(event) => setBudget(event.target.value)}>
-                        <option value="">No budget</option>
-                        {data.budgets.map((item) => (
-                          <option value={item.id} key={item.id}>
-                            {item.category}
-                          </option>
-                        ))}
-                      </AppSelect>
-                    </label>
+                    <p className="page-description">Both account balances update together.</p>
                   </>
-                )}
-                <label>
-                  Tags (comma separated)
-                  <input
-                    value={tags}
-                    onChange={(event) => setTags(event.target.value)}
-                    placeholder="work, reimbursable"
-                  />
-                </label>
-                {!repeat && (
+                ) : (
                   <>
-                    <label>
-                      Receipt upload
-                      <input
-                        type="file"
-                        accept="image/*,application/pdf"
-                        onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          if (!file) return;
-                          setReceiptScanMessage('');
-                          const reader = new FileReader();
-                          reader.onload = () => setReceipt(String(reader.result ?? ''));
-                          reader.readAsDataURL(file);
-                          void scanReceipt(file).then((text) => {
-                            if (!text) {
-                              setReceiptScanMessage(
-                                'Receipt saved. Automatic text scanning is not supported in this browser; enter the details above.',
-                              );
-                              return;
-                            }
-                            const lines = text
-                              .split(/\n+/)
-                              .map((line) => line.trim())
-                              .filter(Boolean);
-                            const amountMatch = text.match(
-                              /(?:[$€£]\s*)?([0-9]+[.,][0-9]{2})\s*(?:[$€£])?/,
-                            );
-                            const dateMatch = text.match(
-                              /\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/,
-                            );
-                            const merchant = lines.find((line) => !/[0-9]{2,}/.test(line));
-                            if (merchant) setPayee(merchant.slice(0, 120));
-                            if (amountMatch) setAmount(amountMatch[1].replace(',', '.'));
-                            if (dateMatch) {
-                              const [, year, month, day] = dateMatch;
-                              setDate(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`);
-                            }
-                            setReceiptScanMessage(
-                              amountMatch || merchant
-                                ? 'Text scanned. Check the details before saving.'
-                                : 'Receipt saved, but no transaction details were found. Enter them above.',
-                            );
-                          });
-                        }}
-                      />
-                    </label>
-                    {receiptScanMessage && <p role="status">{receiptScanMessage}</p>}
-                    <label>
-                      Transaction pictures
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/gif,image/webp"
-                        multiple
-                        onChange={(event) => {
-                          setPictureFiles(Array.from(event.target.files ?? []));
-                          setPictureUploadFailed(false);
-                        }}
-                      />
-                    </label>
-                    {pictureFiles.length > 0 && (
-                      <p role="status">
-                        {pictureUploadFailed
-                          ? 'Picture upload failed. Save again to retry.'
-                          : busy
-                            ? `Uploading pictures: ${uploadProgress}%`
-                            : `${pictureFiles.length} picture${pictureFiles.length === 1 ? '' : 's'} ready to upload.`}
-                      </p>
-                    )}
-                    {receipt && (
-                      <div className="receipt-preview">
-                        {receipt.startsWith('data:image/') ? (
-                          <img
-                            src={receipt}
-                            alt="Receipt preview"
-                            style={{ maxWidth: '100%', maxHeight: 220 }}
-                          />
-                        ) : (
-                          <a href={receipt} target="_blank" rel="noreferrer">
-                            View saved receipt
-                          </a>
-                        )}
-                        <button
-                          className="text-button"
-                          type="button"
-                          onClick={() => setReceipt('')}
+                    {type === 'adjustment' && (
+                      <label>
+                        Adjustment
+                        <AppSelect
+                          value={adjustmentDirection}
+                          onChange={(event) =>
+                            setAdjustmentDirection(event.target.value as 'increase' | 'decrease')
+                          }
                         >
-                          Remove receipt
-                        </button>
-                      </div>
+                          <option value="increase">Increase account balance</option>
+                          <option value="decrease">Decrease account balance</option>
+                        </AppSelect>
+                      </label>
+                    )}
+                    <label>
+                      Description
+                      <input
+                        value={description}
+                        onChange={(event) => setDescription(event.target.value)}
+                        placeholder="Details for receipt matching or later review"
+                      />
+                    </label>
+                    {!splitting && (
+                      <>
+                        <div className="transaction-category-field">
+                          <span>Category</span>
+                          <TransactionCategoryInput
+                            value={category}
+                            options={categoryOptions}
+                            onChange={setCategory}
+                          />
+                        </div>
+                        <label>
+                          Budget bucket
+                          <AppSelect
+                            value={budget}
+                            onChange={(event) => setBudget(event.target.value)}
+                          >
+                            <option value="">No budget</option>
+                            {data.budgets.map((item) => (
+                              <option value={item.id} key={item.id}>
+                                {item.category}
+                              </option>
+                            ))}
+                          </AppSelect>
+                        </label>
+                      </>
+                    )}
+                    <label>
+                      Tags (comma separated)
+                      <input
+                        value={tags}
+                        onChange={(event) => setTags(event.target.value)}
+                        placeholder="work, reimbursable"
+                      />
+                    </label>
+                    {!repeat && (
+                      <>
+                        <label>
+                          Receipt upload
+                          <input
+                            type="file"
+                            accept="image/*,application/pdf"
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (!file) return;
+                              setReceiptScanMessage('');
+                              const reader = new FileReader();
+                              reader.onload = () => setReceipt(String(reader.result ?? ''));
+                              reader.readAsDataURL(file);
+                              void scanReceipt(file).then((text) => {
+                                if (!text) {
+                                  setReceiptScanMessage(
+                                    'Receipt saved. Automatic text scanning is not supported in this browser; enter the details above.',
+                                  );
+                                  return;
+                                }
+                                const lines = text
+                                  .split(/\n+/)
+                                  .map((line) => line.trim())
+                                  .filter(Boolean);
+                                const amountMatch = text.match(
+                                  /(?:[$€£]\s*)?([0-9]+[.,][0-9]{2})\s*(?:[$€£])?/,
+                                );
+                                const dateMatch = text.match(
+                                  /\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/,
+                                );
+                                const merchant = lines.find((line) => !/[0-9]{2,}/.test(line));
+                                if (merchant) setPayee(merchant.slice(0, 120));
+                                if (amountMatch) setAmount(amountMatch[1].replace(',', '.'));
+                                if (dateMatch) {
+                                  const [, year, month, day] = dateMatch;
+                                  setDate(
+                                    `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`,
+                                  );
+                                }
+                                setReceiptScanMessage(
+                                  amountMatch || merchant
+                                    ? 'Text scanned. Check the details before saving.'
+                                    : 'Receipt saved, but no transaction details were found. Enter them above.',
+                                );
+                              });
+                            }}
+                          />
+                        </label>
+                        {receiptScanMessage && <p role="status">{receiptScanMessage}</p>}
+                        <label>
+                          Transaction pictures
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/gif,image/webp"
+                            multiple
+                            onChange={(event) => {
+                              setPictureFiles(Array.from(event.target.files ?? []));
+                              setPictureUploadFailed(false);
+                            }}
+                          />
+                        </label>
+                        {pictureFiles.length > 0 && (
+                          <p role="status">
+                            {pictureUploadFailed
+                              ? 'Picture upload failed. Save again to retry.'
+                              : busy
+                                ? `Uploading pictures: ${uploadProgress}%`
+                                : `${pictureFiles.length} picture${pictureFiles.length === 1 ? '' : 's'} ready to upload.`}
+                          </p>
+                        )}
+                        {receipt && (
+                          <div className="receipt-preview">
+                            {receipt.startsWith('data:image/') ? (
+                              <img
+                                src={receipt}
+                                alt="Receipt preview"
+                                style={{ maxWidth: '100%', maxHeight: 220 }}
+                              />
+                            ) : (
+                              <a href={receipt} target="_blank" rel="noreferrer">
+                                View saved receipt
+                              </a>
+                            )}
+                            <button
+                              className="text-button"
+                              type="button"
+                              onClick={() => setReceipt('')}
+                            >
+                              Remove receipt
+                            </button>
+                          </div>
+                        )}
+                      </>
                     )}
                   </>
                 )}
-              </>
-            )}
               </>
             )}
           </>
