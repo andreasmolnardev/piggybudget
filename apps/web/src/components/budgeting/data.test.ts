@@ -1,4 +1,4 @@
-import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, resolveBudgetForCycle } from './data';
+import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, checkpointGaps, checkpointsForTransactionPage, resolveBudgetForCycle, shiftMonthValue, sortBudgetTransactions } from './data';
 import { describe, expect, it } from 'vitest';
 import {
   budgetNameForId,
@@ -228,4 +228,50 @@ it('scopes recurring spend and carries the prior cycle balance', () => {
   const result = resolveBudgetForCycle(budget, transactions, [budget], activeBudgetCycle(budget, '2025-02-20'));
   expect(result.spent).toBe(25);
   expect(result.limit).toBe(160);
+});
+
+it('shifts month values cleanly across year boundaries', () => {
+  expect(shiftMonthValue('2026-01', -1)).toBe('2025-12');
+  expect(shiftMonthValue('2025-12', 1)).toBe('2026-01');
+  expect(shiftMonthValue('2026-06', 1)).toBe('2026-07');
+});
+
+it('sorts budget transactions by recency and amount', () => {
+  const txs = [
+    { id: '1', date: '2026-03-05', amount: 20 },
+    { id: '2', date: '2026-03-12', amount: 10 },
+    { id: '3', date: '2026-03-01', amount: 50 },
+  ] as Transaction[];
+  expect(sortBudgetTransactions(txs, 'newest').map((t) => t.id)).toEqual(['2', '1', '3']);
+  expect(sortBudgetTransactions(txs, 'oldest').map((t) => t.id)).toEqual(['3', '1', '2']);
+  expect(sortBudgetTransactions(txs, 'highest').map((t) => t.id)).toEqual(['3', '1', '2']);
+  expect(sortBudgetTransactions(txs, 'lowest').map((t) => t.id)).toEqual(['2', '1', '3']);
+});
+
+it('limits checkpoints to the date span of the current transaction page', () => {
+  const pageItems = [
+    { id: 't1', date: '2026-03-10' },
+    { id: 't2', date: '2026-03-05' },
+  ] as Transaction[];
+  const checkpoints = [
+    { id: 'c1', date: '2026-03-12' },
+    { id: 'c2', date: '2026-03-08' },
+    { id: 'c3', date: '2026-02-28' },
+  ] as Checkpoint[];
+  expect(checkpointsForTransactionPage(pageItems, checkpoints).map((c) => c.id)).toEqual(['c2']);
+});
+
+it('computes per-checkpoint gaps against prior checkpoint and transactions', () => {
+  const accounts = [{ id: 'a1', name: 'Checking', openingBalance: 100, openingBalanceDate: '2026-01-01' }] as import('./data').Account[];
+  const transactions = [
+    { id: 't1', accountId: 'a1', account: 'Checking', date: '2026-01-05', signedAmount: -20 },
+    { id: 't2', accountId: 'a1', account: 'Checking', date: '2026-01-15', signedAmount: 50 },
+  ] as Transaction[];
+  const checkpoints = [
+    { id: 'c1', accountId: 'a1', account: 'Checking', date: '2026-01-10', balance: 95 },
+    { id: 'c2', accountId: 'a1', account: 'Checking', date: '2026-01-20', balance: 145 },
+  ] as Checkpoint[];
+  const gaps = checkpointGaps(accounts, transactions, checkpoints);
+  expect(gaps.find((g) => g.checkpoint.id === 'c1')?.gap).toBe(15);
+  expect(gaps.find((g) => g.checkpoint.id === 'c2')?.gap).toBe(0);
 });

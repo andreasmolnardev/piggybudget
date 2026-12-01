@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -544,5 +545,53 @@ func TestDiagramCRUDAndOwnership(t *testing.T) {
 	status, _, body = integrationRequest(t, server, http.MethodDelete, "/api/finance/diagrams/"+id, "", bearerHeaders(token))
 	if status != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", status, body)
+	}
+}
+
+func TestObligationLinkedTransactionEditAndExcessOwed(t *testing.T) {
+	server := newHTTPIntegrationServer(t)
+	owner := integrationUser(t, server.app, "obligation-edit@example.com")
+	token := authToken(t, server, owner.GetString("email"))
+	headers := withContentType(bearerHeaders(token))
+
+	status, _, body := integrationRequest(t, server, http.MethodPost, "/api/finance/accounts", `{"name":"Checking","type":"checking","currency":"USD","opening_balance":500}`, headers)
+	if status != http.StatusCreated {
+		t.Fatalf("account: %d %s", status, body)
+	}
+	var account map[string]any
+	if err := json.Unmarshal([]byte(body), &account); err != nil {
+		t.Fatal(err)
+	}
+	accountID := account["id"].(string)
+
+	txPayload := fmt.Sprintf(`{"account":%q,"type":"expense","amount":-50,"date":"2026-03-10","payee":"Dinner","category":"Dining"}`, accountID)
+	status, _, body = integrationRequest(t, server, http.MethodPost, "/api/finance/transactions", txPayload, headers)
+	if status != http.StatusCreated {
+		t.Fatalf("tx: %d %s", status, body)
+	}
+	var tx map[string]any
+	if err := json.Unmarshal([]byte(body), &tx); err != nil {
+		t.Fatal(err)
+	}
+	txID := tx["id"].(string)
+
+	// Obligation amount exceeding source transaction amount (80 > 50) must be allowed.
+	obPayload := fmt.Sprintf(`{"side":"receivable","party":"Alex","title":"Dinner split","amount":80,"source_transaction":%q}`, txID)
+	status, _, body = integrationRequest(t, server, http.MethodPost, "/api/finance/obligations", obPayload, headers)
+	if status != http.StatusCreated {
+		t.Fatalf("obligation exceeding tx amount: %d %s", status, body)
+	}
+
+	// Editing metadata and amount (while keeping type & account unchanged) must succeed.
+	patchPayload := fmt.Sprintf(`{"account":%q,"type":"expense","amount":-65,"payee":"Dinner updated","category":"Food"}`, accountID)
+	status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/transactions/"+txID, patchPayload, headers)
+	if status != http.StatusOK || !strings.Contains(body, "Dinner updated") {
+		t.Fatalf("edit obligation-linked tx: %d %s", status, body)
+	}
+
+	// Changing type on an obligation-linked transaction must still be rejected.
+	status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/transactions/"+txID, `{"type":"income"}`, headers)
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected bad request when changing type: %d %s", status, body)
 	}
 }

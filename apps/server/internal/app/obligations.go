@@ -39,27 +39,6 @@ func validateObligationInput(app core.App, input map[string]any, owner string) e
 	if err != nil || transaction.GetString("owner") != owner {
 		return fmt.Errorf("source transaction not found")
 	}
-	if amount > math.Abs(transaction.GetFloat("amount"))+0.005 {
-		return fmt.Errorf("obligation cannot exceed the source transaction amount")
-	}
-	linked, err := app.FindRecordsByFilter(
-		"obligations",
-		"owner = {:owner} && source_transaction = {:transaction}",
-		"id",
-		0,
-		0,
-		map[string]any{"owner": owner, "transaction": transactionID},
-	)
-	if err != nil {
-		return err
-	}
-	allocated := amount
-	for _, record := range linked {
-		allocated += record.GetFloat("amount")
-	}
-	if allocated > math.Abs(transaction.GetFloat("amount"))+0.005 {
-		return fmt.Errorf("linked obligations cannot exceed the source transaction amount")
-	}
 	if side == "receivable" && transaction.GetFloat("amount") >= 0 {
 		return fmt.Errorf("money owed to you must link to an outgoing transaction")
 	}

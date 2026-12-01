@@ -116,7 +116,7 @@ export function DiagramEditor({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto bg-[var(--card)] text-[var(--foreground)] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{diagram ? 'Edit diagram' : 'New diagram'}</DialogTitle>
           <DialogDescription>Choose what to show on your Dashboard.</DialogDescription>
