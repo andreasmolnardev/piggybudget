@@ -462,3 +462,45 @@ func containsJSONNumber(body string, value int) bool {
 	}
 	return response["balance"] == float64(value)
 }
+
+func TestValidateBudgetRenewalDay(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		valid bool
+		want  float64
+	}{
+		{float64(0), true, 1}, {float64(1), true, 1}, {float64(31), true, 31},
+		{float64(-1), false, 0}, {float64(32), false, 0}, {float64(1.5), false, 0}, {"15", false, 0},
+	} {
+		input := map[string]any{"renewal_day": tc.value}
+		err := validateBudgetRenewalDay("budgets", input)
+		if (err == nil) != tc.valid {
+			t.Errorf("value %v: error %v", tc.value, err)
+		}
+		if tc.valid && input["renewal_day"] != tc.want {
+			t.Errorf("value %v: got %v", tc.value, input["renewal_day"])
+		}
+	}
+}
+
+func TestBudgetRenewalDayHTTP(t *testing.T) {
+	server := newHTTPIntegrationServer(t)
+	owner := integrationUser(t, server.app, "renewal@example.com")
+	token := authToken(t, server, owner.GetString("email"))
+	for _, tc := range []struct {
+		body     string
+		status   int
+		expected string
+	}{
+		{`{"name":"Default"}`, http.StatusCreated, `"renewal_day":1`},
+		{`{"name":"Custom","renewal_day":31}`, http.StatusCreated, `"renewal_day":31`},
+		{`{"name":"Invalid","renewal_day":-1}`, http.StatusBadRequest, ""},
+		{`{"name":"Invalid","renewal_day":32}`, http.StatusBadRequest, ""},
+		{`{"name":"Invalid","renewal_day":1.5}`, http.StatusBadRequest, ""},
+	} {
+		status, _, body := integrationRequest(t, server, http.MethodPost, "/api/finance/budgets", tc.body, withContentType(bearerHeaders(token)))
+		if status != tc.status || (tc.expected != "" && !strings.Contains(body, tc.expected)) {
+			t.Errorf("request %s: status %d, body %s", tc.body, status, body)
+		}
+	}
+}

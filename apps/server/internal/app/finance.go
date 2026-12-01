@@ -35,7 +35,7 @@ var financeFields = map[string]map[string]bool{
 	},
 	"budgets": {
 		"name": true, "category": true, "amount": true, "unlimited": true, "start_date": true,
-		"end_date": true, "notes": true, "archived": true, "color": true, "recurring_monthly": true,
+		"end_date": true, "notes": true, "archived": true, "color": true, "recurring_monthly": true, "renewal_day": true,
 		"surplus_action": true, "surplus_target": true, "deficit_action": true, "deficit_source": true,
 	},
 	"assets": {
@@ -558,6 +558,9 @@ func createFinanceRecord(event *core.RequestEvent, collection string) error {
 	if collection == "transactions" && stringValue(input["type"]) == "transfer" {
 		return event.BadRequestError("use the transfers endpoint to create a paired transfer", nil)
 	}
+	if err := validateBudgetRenewalDay(collection, input); err != nil {
+		return event.BadRequestError(err.Error(), nil)
+	}
 	if err := validateFinanceLinks(event, collection, input, nil, user.Id); err != nil {
 		return event.BadRequestError(err.Error(), nil)
 	}
@@ -568,6 +571,9 @@ func createFinanceRecord(event *core.RequestEvent, collection string) error {
 	record := core.NewRecord(definition)
 	record.Set("owner", user.Id)
 	applyFinanceInput(record, collection, input)
+	if collection == "budgets" && record.GetFloat("renewal_day") == 0 {
+		record.Set("renewal_day", 1)
+	}
 	if collection == "recurring_transactions" {
 		if _, ok := input["interval"]; !ok {
 			record.Set("interval", 1)
@@ -636,6 +642,9 @@ func updateFinanceRecord(event *core.RequestEvent, collection string) error {
 	input, err := financeInput(event)
 	if err != nil {
 		return err
+	}
+	if err := validateBudgetRenewalDay(collection, input); err != nil {
+		return event.BadRequestError(err.Error(), nil)
 	}
 	if err := validateFinanceLinks(event, collection, input, record, user.Id); err != nil {
 		return event.BadRequestError(err.Error(), nil)
@@ -1190,4 +1199,22 @@ func checkpointWindows(account *core.Record, checkpoints, transactions []*core.R
 
 func moneyEqual(left, right float64) bool {
 	return math.Abs(left-right) < 0.000001
+}
+
+func validateBudgetRenewalDay(collection string, input map[string]any) error {
+	if collection != "budgets" {
+		return nil
+	}
+	value, exists := input["renewal_day"]
+	if !exists {
+		return nil
+	}
+	day, ok := value.(float64)
+	if !ok || day < 0 || day > 31 || math.Trunc(day) != day {
+		return fmt.Errorf("renewal_day must be an integer from 1 to 31")
+	}
+	if day == 0 {
+		input["renewal_day"] = float64(1)
+	}
+	return nil
 }

@@ -1,3 +1,4 @@
+import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, resolveBudgetForCycle } from './data';
 import { describe, expect, it } from 'vitest';
 import {
   budgetNameForId,
@@ -163,4 +164,68 @@ describe('transactionEditId', () => {
   it('keeps the existing ID when editing a transaction', () => {
     expect(transactionEditId({ id: 'original' } as Transaction, false, null)).toBe('original');
   });
+});
+
+describe('monthly budget cycles', () => {
+  const budget = {
+    id: 'b',
+    category: 'Food',
+    spent: 0,
+    limit: 100,
+    color: 'red',
+    recurringMonthly: true,
+    startDate: '2024-01-01',
+    renewalDay: 31,
+  };
+  it('clamps short months and follows the next renewal', () => {
+    expect(budgetCycleForMonth(budget, '2024-02')).toEqual({
+      start: '2024-02-29',
+      end: '2024-03-30',
+    });
+    expect(budgetCycleForMonth(budget, '2025-02')).toEqual({
+      start: '2025-02-28',
+      end: '2025-03-30',
+    });
+    expect(budgetCycleForMonth({ ...budget, renewalDay: 30 }, '2025-04')).toEqual({
+      start: '2025-04-30',
+      end: '2025-05-29',
+    });
+    expect(budgetCycleForMonth({ ...budget, renewalDay: 29 }, '2025-02')).toEqual({
+      start: '2025-02-28',
+      end: '2025-03-28',
+    });
+  });
+  it('finds the cycle before and on renewal', () => {
+    expect(activeBudgetCycle(budget, '2025-03-30').start).toBe('2025-02-28');
+    expect(activeBudgetCycle(budget, '2025-03-31').start).toBe('2025-03-31');
+  });
+});
+
+it('calculates pace for an open-ended recurring budget', () => {
+  const budget = {
+    id: 'b',
+    category: 'Food',
+    spent: 20,
+    limit: 100,
+    color: 'red',
+    recurringMonthly: true,
+    startDate: '2025-01-01',
+    renewalDay: 15,
+  };
+  expect(budgetSpendPace(budget, '2025-02-15')).toMatchObject({
+    status: 'Above pace',
+    availablePerDay: 80 / 28,
+  });
+});
+
+it('scopes recurring spend and carries the prior cycle balance', () => {
+  const budget = { id: 'b', category: 'Food', spent: 0, limit: 100, color: 'red', recurringMonthly: true, startDate: '2025-01-01', renewalDay: 15, surplusAction: 'carry' } as Budget;
+  const transactions = [
+    { budgetId: 'b', category: 'Food', kind: 'expense', amount: 40, date: '2025-01-20' },
+    { budgetId: 'b', category: 'Food', kind: 'expense', amount: 25, date: '2025-02-20' },
+    { budgetId: 'b', category: 'Food', kind: 'expense', amount: 80, date: '2025-02-21', isDraft: true },
+  ] as Transaction[];
+  const result = resolveBudgetForCycle(budget, transactions, [budget], activeBudgetCycle(budget, '2025-02-20'));
+  expect(result.spent).toBe(25);
+  expect(result.limit).toBe(160);
 });
