@@ -16,6 +16,26 @@ export const budgetColorPalette = [
   { name: 'Slate', value: '#7b8793' },
 ] as const;
 
+export type CustomDiagram = {
+  id: string;
+  title: string;
+  chartType: 'category-breakdown' | 'category-trend' | 'cash-flow' | 'net-worth';
+  dateMode: 'preset' | 'custom';
+  presetPeriod:
+    | 'this-month'
+    | 'last-month'
+    | 'this-week'
+    | 'last-7-days'
+    | 'last-30-days'
+    | 'last-3-months'
+    | 'last-6-months';
+  startDate?: string;
+  endDate?: string;
+  categories: string[];
+  accounts: string[];
+  sortOrder: number;
+};
+
 export type Transaction = {
   id: string;
   merchant: string;
@@ -315,6 +335,7 @@ export type Reconciliation = {
 };
 
 export type BudgetData = {
+  diagrams: CustomDiagram[];
   transactions: Transaction[];
   checkpoints: Checkpoint[];
   recurringTransactions: RecurringTransaction[];
@@ -332,6 +353,7 @@ export type BudgetData = {
 };
 
 export const emptyBudgetData: BudgetData = {
+  diagrams: [],
   transactions: [],
   checkpoints: [],
   recurringTransactions: [],
@@ -418,6 +440,7 @@ function transactionKind(record: RecordModel): TransactionKind {
 
 export async function loadBudgetData(): Promise<{ data: BudgetData; remote: boolean }> {
   const [
+    diagrams,
     transactions,
     checkpoints,
     accounts,
@@ -430,6 +453,7 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
     obligations,
     settlements,
   ] = await Promise.all([
+    getRecords('diagrams').catch(() => []),
     getRecords('transactions'),
     getRecords('checkpoints'),
     getRecords('accounts'),
@@ -499,6 +523,18 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
         : numberValue(record, 'income_amount'),
   }));
   const remoteData: BudgetData = {
+    diagrams: diagrams.map((record) => ({
+      id: record.id,
+      title: textValue(record, 'title'),
+      chartType: textValue(record, 'chart_type') as CustomDiagram['chartType'],
+      dateMode: textValue(record, 'date_mode') as CustomDiagram['dateMode'],
+      presetPeriod: textValue(record, 'preset_period') as CustomDiagram['presetPeriod'],
+      startDate: optionalDateValue(record, 'start_date'),
+      endDate: optionalDateValue(record, 'end_date'),
+      categories: Array.isArray(record.categories) ? record.categories.map(String) : [],
+      accounts: Array.isArray(record.accounts) ? record.accounts.map(String) : [],
+      sortOrder: numberValue(record, 'sort_order'),
+    })),
     recurringTransactions: recurringTransactions.map((record) => ({
       id: record.id,
       merchant: textValue(record, 'payee') || 'Recurring transaction',
@@ -570,8 +606,7 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
       limit: record.unlimited ? 0 : numberValue(record, 'limit', 'amount', 'target') || 1,
       unlimited: record.unlimited,
       color:
-        textValue(record, 'color') ||
-        budgetColorPalette[index % budgetColorPalette.length].value,
+        textValue(record, 'color') || budgetColorPalette[index % budgetColorPalette.length].value,
       startDate: optionalDateValue(record, 'start_date') || undefined,
       endDate: optionalDateValue(record, 'end_date') || undefined,
       recurringMonthly: Boolean(record.recurring_monthly),
