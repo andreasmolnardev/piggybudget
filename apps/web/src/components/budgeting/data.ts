@@ -449,6 +449,76 @@ export function historyDatesForDisplay(transactions: Transaction[], checkpoints:
   ].sort((a, b) => b.localeCompare(a));
 }
 
+export function checkpointsForTransactionPage(
+  pageItems: Transaction[],
+  checkpoints: Checkpoint[],
+): Checkpoint[] {
+  if (!pageItems.length) return [];
+  let minDate = pageItems[0].date;
+  let maxDate = pageItems[0].date;
+  for (const item of pageItems) {
+    if (item.date < minDate) minDate = item.date;
+    if (item.date > maxDate) maxDate = item.date;
+  }
+  return checkpoints.filter((cp) => cp.date >= minDate && cp.date <= maxDate);
+}
+
+export type CheckpointGapEntry = {
+  checkpoint: Checkpoint;
+  previousDate: string | null;
+  expectedBalance: number;
+  gap: number;
+};
+
+export function checkpointGaps(
+  accounts: Account[],
+  transactions: Transaction[],
+  checkpoints: Checkpoint[],
+): CheckpointGapEntry[] {
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const byAccount = new Map<string, Checkpoint[]>();
+  for (const cp of checkpoints) {
+    const key = cp.accountId || cp.account;
+    const list = byAccount.get(key) ?? [];
+    list.push(cp);
+    byAccount.set(key, list);
+  }
+  const activeTx = transactions.filter((t) => !t.isDraft && !t.parentTransactionId);
+  const results: CheckpointGapEntry[] = [];
+  for (const [accountKey, list] of byAccount) {
+    const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const account = accountById.get(accountKey) ?? accounts.find((a) => a.name === accountKey);
+    const accountTx = activeTx.filter(
+      (t) =>
+        (account && (t.accountId === account.id || t.account === account.name)) ||
+        t.accountId === accountKey ||
+        t.account === accountKey,
+    );
+    let prevBalance = account?.openingBalance ?? 0;
+    let prevDate: string | null = account?.openingBalanceDate ?? null;
+    for (const cp of sorted) {
+      const windowSum = accountTx
+        .filter((t) => (!prevDate || t.date > prevDate) && t.date <= cp.date)
+        .reduce((sum, t) => sum + (t.signedAmount ?? (t.kind === 'income' ? t.amount : -t.amount)), 0);
+      const expectedBalance = prevBalance + windowSum;
+      const gap = cp.balance - expectedBalance;
+      results.push({
+        checkpoint: cp,
+        previousDate: prevDate,
+        expectedBalance,
+        gap: Math.abs(gap) < 0.005 ? 0 : gap,
+      });
+      prevBalance = cp.balance;
+      prevDate = cp.date;
+    }
+  }
+  return results.sort(
+    (a, b) =>
+      b.checkpoint.date.localeCompare(a.checkpoint.date) ||
+      b.checkpoint.id.localeCompare(a.checkpoint.id),
+  );
+}
+
 export function transactionEditId(
   transaction: Transaction | null,
   duplicate: boolean,

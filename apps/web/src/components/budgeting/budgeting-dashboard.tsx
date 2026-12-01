@@ -68,6 +68,8 @@ import {
   formatTransactionGroupDate,
   categorySpendForRange,
   historyDatesForDisplay,
+  checkpointsForTransactionPage,
+  checkpointGaps,
   transactionEditId,
 } from './data';
 import type {
@@ -2781,13 +2783,20 @@ function TransactionsView({
     transactions.push(transaction);
     transactionsByDate.set(transaction.date, transactions);
   });
+  const pageCheckpoints = checkpointsForTransactionPage(pageItems, data.checkpoints);
   const checkpointsByDate = new Map<string, typeof data.checkpoints>();
-  for (const checkpoint of data.checkpoints) {
+  for (const checkpoint of pageCheckpoints) {
     const checkpoints = checkpointsByDate.get(checkpoint.date) ?? [];
     checkpoints.push(checkpoint);
     checkpointsByDate.set(checkpoint.date, checkpoints);
   }
-  const historyDates = historyDatesForDisplay(pageItems, data.checkpoints);
+  const checkpointGapById = new Map(
+    checkpointGaps(data.accounts, data.transactions, data.checkpoints).map((entry) => [
+      entry.checkpoint.id,
+      entry.gap,
+    ]),
+  );
+  const historyDates = historyDatesForDisplay(pageItems, pageCheckpoints);
   const saveView = () => {
     const name = window.prompt('Name this saved view');
     if (!name?.trim()) return;
@@ -3360,18 +3369,26 @@ function TransactionsView({
                       onSelect={() => toggleTransactionSelection(transaction.id)}
                     />
                   ))}
-                  {(checkpointsByDate.get(date) ?? []).map((checkpoint) => (
-                    <Marker
-                      key={checkpoint.id}
-                      variant="separator"
-                      className="checkpoint-history-marker"
-                    >
-                      <MarkerContent>
-                        {checkpoint.account} · End-of-day checkpoint ·{' '}
-                        {formatMoney(checkpoint.balance)}
-                      </MarkerContent>
-                    </Marker>
-                  ))}
+                  {(checkpointsByDate.get(date) ?? []).map((checkpoint) => {
+                    const gap = checkpointGapById.get(checkpoint.id) ?? 0;
+                    const gapText =
+                      Math.abs(gap) >= 0.005
+                        ? ` (${gap > 0 ? '+' : '-'}${formatMoney(Math.abs(gap))})`
+                        : '';
+                    return (
+                      <Marker
+                        key={checkpoint.id}
+                        variant="separator"
+                        className="checkpoint-history-marker"
+                      >
+                        <MarkerContent>
+                          {checkpoint.account} · End-of-day checkpoint ·{' '}
+                          {formatMoney(checkpoint.balance)}
+                          {gapText}
+                        </MarkerContent>
+                      </Marker>
+                    );
+                  })}
                 </div>
               </section>
             ))
