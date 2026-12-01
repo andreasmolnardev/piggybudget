@@ -842,6 +842,40 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
   return { data: remoteData, remote: true };
 }
 
+export type BudgetTransactionSort = 'newest' | 'oldest' | 'highest' | 'lowest';
+
+export function shiftMonthValue(monthValue: string, delta: number): string {
+  const [year, month] = monthValue.split('-').map(Number);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return monthValue;
+  const shifted = new Date(Date.UTC(year, month - 1 + delta, 1));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export function sortBudgetTransactions(
+  transactions: Transaction[],
+  sort: BudgetTransactionSort,
+  amountOf: (transaction: Transaction) => number = (transaction) => transaction.amount,
+): Transaction[] {
+  return [...transactions].sort((a, b) => {
+    if (sort === 'oldest') return a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
+    if (sort === 'highest') {
+      return (
+        amountOf(b) - amountOf(a) ||
+        b.date.localeCompare(a.date) ||
+        b.id.localeCompare(a.id)
+      );
+    }
+    if (sort === 'lowest') {
+      return (
+        amountOf(a) - amountOf(b) ||
+        b.date.localeCompare(a.date) ||
+        b.id.localeCompare(a.id)
+      );
+    }
+    return b.date.localeCompare(a.date) || b.id.localeCompare(a.id);
+  });
+}
+
 export function budgetSpendPace(budget: Budget, today = new Date().toISOString().slice(0, 10)) {
   if (budget.recurringMonthly && !budget.endDate) {
     const cycle = activeBudgetCycle(budget, today);

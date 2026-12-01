@@ -106,8 +106,10 @@ Deliver a cleaner monthly Budgets workspace with an integrated Budget Overview p
 
 ## Progress
 
-- Draft completed; awaiting explicit implementation approval.
+- [x] Slice 1 — Backend Obligation Edit Rule + Tests (`finance.go`, `obligations.go`, `finance_test.go`)
+- [x] Slice 2 — Budgets View Improvements (remaining amount, monthly `←`/`→` stepper, Budget Overview with base + carryover & sortable transactions, `data.ts`, `data.test.ts`)
+- [x] Slice 3 — Diagram Modal Opaque Background (`styles.css`, `diagram-editor.tsx`)
 
 ## Delivery
 
-- Not started (`implementation_approved: false`).
+- Implemented and verified (`pnpm check`, `go test ./...`); opening PR for `$full-send`.

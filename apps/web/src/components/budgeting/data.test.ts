@@ -1,4 +1,4 @@
-import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, resolveBudgetForCycle } from './data';
+import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, resolveBudgetForCycle, shiftMonthValue, sortBudgetTransactions } from './data';
 import { describe, expect, it } from 'vitest';
 import {
   budgetNameForId,
@@ -228,4 +228,22 @@ it('scopes recurring spend and carries the prior cycle balance', () => {
   const result = resolveBudgetForCycle(budget, transactions, [budget], activeBudgetCycle(budget, '2025-02-20'));
   expect(result.spent).toBe(25);
   expect(result.limit).toBe(160);
+});
+
+it('shifts month values cleanly across year boundaries', () => {
+  expect(shiftMonthValue('2026-01', -1)).toBe('2025-12');
+  expect(shiftMonthValue('2025-12', 1)).toBe('2026-01');
+  expect(shiftMonthValue('2026-06', 1)).toBe('2026-07');
+});
+
+it('sorts budget transactions by recency and amount', () => {
+  const txs = [
+    { id: '1', date: '2026-03-05', amount: 20 },
+    { id: '2', date: '2026-03-12', amount: 10 },
+    { id: '3', date: '2026-03-01', amount: 50 },
+  ] as Transaction[];
+  expect(sortBudgetTransactions(txs, 'newest').map((t) => t.id)).toEqual(['2', '1', '3']);
+  expect(sortBudgetTransactions(txs, 'oldest').map((t) => t.id)).toEqual(['3', '1', '2']);
+  expect(sortBudgetTransactions(txs, 'highest').map((t) => t.id)).toEqual(['3', '1', '2']);
+  expect(sortBudgetTransactions(txs, 'lowest').map((t) => t.id)).toEqual(['2', '1', '3']);
 });

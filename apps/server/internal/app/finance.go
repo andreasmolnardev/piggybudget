@@ -682,13 +682,10 @@ func updateFinanceRecord(event *core.RequestEvent, collection string) error {
 			return event.BadRequestError("repayment transactions linked to debt history cannot be edited", nil)
 		}
 		if len(linked) > 0 {
-			if _, amountChanged := input["amount"]; amountChanged {
-				return event.BadRequestError("amounts on transactions linked to an obligation cannot be changed", nil)
-			}
-			if _, typeChanged := input["type"]; typeChanged {
+			if nextType, typeChanged := input["type"]; typeChanged && stringValue(nextType) != record.GetString("type") {
 				return event.BadRequestError("types on transactions linked to an obligation cannot be changed", nil)
 			}
-			if _, accountChanged := input["account"]; accountChanged {
+			if nextAccount, accountChanged := input["account"]; accountChanged && stringValue(nextAccount) != record.GetString("account") {
 				return event.BadRequestError("accounts on transactions linked to an obligation cannot be changed", nil)
 			}
 		}

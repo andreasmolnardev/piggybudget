@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import {
   ArrowDownLeft,
   ArrowDownUp,
+  ArrowLeft,
   ArrowRight,
   ArrowRightLeft,
   ArrowUpRight,
@@ -61,6 +62,8 @@ import {
   budgetCycleForMonth,
   activeBudgetCycle,
   resolveBudgetForCycle,
+  shiftMonthValue,
+  sortBudgetTransactions,
   budgetNameForId,
   formatTransactionGroupDate,
   categorySpendForRange,
@@ -74,6 +77,7 @@ import type {
   AssetPosition,
   Budget,
   BudgetData,
+  BudgetTransactionSort,
   CustomDiagram,
   Checkpoint,
   Goal,
@@ -690,11 +694,16 @@ function BudgetLine({
       >
         {budget.unlimited
           ? 'Unlimited category'
-          : pace
-            ? `${formatMoney(pace.availablePerDay)} ${pace.dailyLabel} · ${pace.status}`
-            : Math.max(0, budget.limit - budget.spent) > 0
-              ? `${formatMoney(budget.limit - budget.spent)} left`
-              : 'Over budget'}
+          : (() => {
+              const remaining = budget.limit - budget.spent;
+              const remainingLabel =
+                remaining >= -0.005
+                  ? `${formatMoney(Math.max(0, remaining))} left`
+                  : `${formatMoney(Math.abs(remaining))} over`;
+              return pace
+                ? `${remainingLabel} · ${formatMoney(pace.availablePerDay)} ${pace.dailyLabel} · ${pace.status}`
+                : remainingLabel;
+            })()}
       </small>
       {(onEdit || onArchive || onDelete) && (
         <div className="budget-line-actions">
@@ -4159,11 +4168,9 @@ function BudgetsView({
       };
     }
   });
-  const { monthValue, period, showArchived, selectedBudgetId } = viewState;
+  const { monthValue, showArchived, selectedBudgetId } = viewState;
   const setMonthValue = (value: string) =>
     setViewState((current) => ({ ...current, monthValue: value }));
-  const setPeriod = (value: BudgetPeriod) =>
-    setViewState((current) => ({ ...current, period: value }));
   const setShowArchived = (value: boolean) =>
     setViewState((current) => ({ ...current, showArchived: value }));
   const setSelectedBudgetId = (value: string) =>
@@ -4175,19 +4182,19 @@ function BudgetsView({
       // Keep the budget controls usable when browser storage is unavailable.
     }
   }, [viewState, viewStateKey]);
-  const range = selectedBudgetRange(monthValue, period);
-  const periodName = budgetPeriodLabel(range, period);
+  const range = selectedBudgetRange(monthValue, 'month');
+  const periodName = budgetPeriodLabel(range, 'month');
+  const [txSort, setTxSort] = useState<BudgetTransactionSort>('newest');
   const budgets = data.budgets
     .filter((budget) => Boolean(budget.archived) === showArchived)
     .map((budget) => {
-      const cycle =
-        period === 'month' && budget.recurringMonthly
-          ? budgetCycleForMonth(budget, monthValue)
-          : {
-              start:
-                budget.startDate && budget.startDate > range.start ? budget.startDate : range.start,
-              end: budget.endDate && budget.endDate < range.end ? budget.endDate : range.end,
-            };
+      const cycle = budget.recurringMonthly
+        ? budgetCycleForMonth(budget, monthValue)
+        : {
+            start:
+              budget.startDate && budget.startDate > range.start ? budget.startDate : range.start,
+            end: budget.endDate && budget.endDate < range.end ? budget.endDate : range.end,
+          };
       return { budget, cycle };
     })
     .filter(({ cycle }) => cycle.start <= cycle.end)
@@ -4205,6 +4212,13 @@ function BudgetsView({
   );
   const categories = categorySpendForRange(data.transactions, data.budgets, range.start, range.end);
   const selectedBudget = budgets.find((budget) => budget.id === selectedBudgetId);
+  const rawSelectedBudget = selectedBudget
+    ? data.budgets.find((item) => item.id === selectedBudget.id)
+    : undefined;
+  const selectedCarryover =
+    selectedBudget && rawSelectedBudget && !selectedBudget.unlimited
+      ? selectedBudget.limit - rawSelectedBudget.limit
+      : 0;
   const selectedMonth = selectedBudget
     ? selectedBudget.recurringMonthly
       ? budgetCycleForMonth(selectedBudget, monthValue)
@@ -4212,18 +4226,21 @@ function BudgetsView({
     : null;
   const selectedBudgetTransactions =
     selectedBudget && selectedMonth
-      ? data.transactions
-          .filter((transaction) => transaction.kind === 'expense' && !transaction.isDraft)
-          .filter(
-            (transaction) =>
-              transaction.date >= selectedMonth.start && transaction.date <= selectedMonth.end,
-          )
-          .filter((transaction) =>
-            transaction.budgetId
-              ? transaction.budgetId === selectedBudget.id
-              : transaction.category.toLowerCase() === selectedBudget.category.toLowerCase(),
-          )
-          .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+      ? sortBudgetTransactions(
+          data.transactions
+            .filter((transaction) => transaction.kind === 'expense' && !transaction.isDraft)
+            .filter(
+              (transaction) =>
+                transaction.date >= selectedMonth.start && transaction.date <= selectedMonth.end,
+            )
+            .filter((transaction) =>
+              transaction.budgetId
+                ? transaction.budgetId === selectedBudget.id
+                : transaction.category.toLowerCase() === selectedBudget.category.toLowerCase(),
+            ),
+          txSort,
+          budgetedExpenseAmount,
+        )
       : [];
   return (
     <>
@@ -4278,6 +4295,14 @@ function BudgetsView({
             title="Budgets"
             action={
               <div className="budget-period-controls">
+                <button
+                  className="select-button"
+                  type="button"
+                  aria-label="Previous month"
+                  onClick={() => setMonthValue(shiftMonthValue(monthValue, -1))}
+                >
+                  <ArrowLeft size={15} />
+                </button>
                 <input
                   aria-label="Budget month"
                   type="month"
@@ -4286,21 +4311,19 @@ function BudgetsView({
                     setMonthValue(event.target.value || dateKey(new Date()).slice(0, 7))
                   }
                 />
-                <AppSelect
+                <button
                   className="select-button"
-                  aria-label="Budget period"
-                  value={period}
-                  onChange={(event) => setPeriod(event.target.value as BudgetPeriod)}
+                  type="button"
+                  aria-label="Next month"
+                  onClick={() => setMonthValue(shiftMonthValue(monthValue, 1))}
                 >
-                  <option value="month">Monthly</option>
-                  <option value="quarter">Quarterly</option>
-                  <option value="year">Yearly</option>
-                </AppSelect>
+                  <ArrowRight size={15} />
+                </button>
               </div>
             }
           />
         </div>
-        <div className={`budgets-workspace-columns ${selectedBudget ? 'has-budget-detail' : ''}`}>
+        <div className="budgets-workspace-columns">
           <section className="budget-column">
             <h3>{periodName} budgets</h3>
             <div className="budget-list budget-list-large">
@@ -4329,36 +4352,68 @@ function BudgetsView({
               <Plus size={15} /> Add category
             </button>
           </section>
-          <section className="category-spend-column" aria-labelledby="category-spend-title">
-            <h3 id="category-spend-title">Category spend</h3>
-            <p className="page-description">Expenses recorded during {periodName}.</p>
-            <div className="category-spend-list">
-              {categories.map(({ category, spent }) => (
-                <div className="category-spend-row" key={category}>
-                  <span>{category}</span>
-                  <strong>{formatMoney(spent)}</strong>
-                </div>
-              ))}
-              {!categories.length && <p className="page-description">No categories yet.</p>}
-            </div>
-          </section>
-          {selectedBudget && (
+          {selectedBudget ? (
             <section className="budget-transactions-column" aria-live="polite">
               <div className="budget-transactions-heading">
                 <div>
-                  <h3>{selectedBudget.category}</h3>
+                  <h3>{selectedBudget.category} overview</h3>
                   <p className="page-description">
-                    Transactions in {budgetPeriodLabel(selectedBudgetRange(monthValue, 'month'), 'month')}
+                    {selectedMonth
+                      ? `${selectedMonth.start} – ${selectedMonth.end}`
+                      : periodName}
                   </p>
                 </div>
                 <button
                   className="icon-button"
                   type="button"
-                  aria-label="Close budget transactions"
+                  aria-label="Close budget overview"
                   onClick={() => setSelectedBudgetId('')}
                 >
                   <X size={16} />
                 </button>
+              </div>
+              <div className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-3 text-sm">
+                <div className="flex items-baseline justify-between font-medium">
+                  <span>Total budget</span>
+                  <strong>
+                    {selectedBudget.unlimited ? 'Unlimited' : formatMoney(selectedBudget.limit)}
+                  </strong>
+                </div>
+                {!selectedBudget.unlimited && rawSelectedBudget && (
+                  <div className="mt-1.5 space-y-1 text-xs text-[var(--muted)]">
+                    <div className="flex justify-between">
+                      <span>Base budget</span>
+                      <span>{formatMoney(rawSelectedBudget.limit)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Carried over from last month</span>
+                      <span>
+                        {selectedCarryover > 0
+                          ? `+${formatMoney(selectedCarryover)}`
+                          : selectedCarryover < 0
+                            ? `-${formatMoney(Math.abs(selectedCarryover))}`
+                            : formatMoney(0)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--muted)]">
+                  {selectedBudgetTransactions.length}{' '}
+                  {selectedBudgetTransactions.length === 1 ? 'transaction' : 'transactions'}
+                </span>
+                <AppSelect
+                  className="select-button"
+                  aria-label="Sort budget transactions"
+                  value={txSort}
+                  onChange={(event) => setTxSort(event.target.value as BudgetTransactionSort)}
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="highest">Highest amount</option>
+                  <option value="lowest">Lowest amount</option>
+                </AppSelect>
               </div>
               <div className="budget-transaction-list">
                 {selectedBudgetTransactions.map((transaction) => (
@@ -4380,6 +4435,20 @@ function BudgetsView({
                 {!selectedBudgetTransactions.length && (
                   <p className="page-description">No transactions allocated this month.</p>
                 )}
+              </div>
+            </section>
+          ) : (
+            <section className="category-spend-column" aria-labelledby="category-spend-title">
+              <h3 id="category-spend-title">Category spend</h3>
+              <p className="page-description">Expenses recorded during {periodName}.</p>
+              <div className="category-spend-list">
+                {categories.map(({ category, spent }) => (
+                  <div className="category-spend-row" key={category}>
+                    <span>{category}</span>
+                    <strong>{formatMoney(spent)}</strong>
+                  </div>
+                ))}
+                {!categories.length && <p className="page-description">No categories yet.</p>}
               </div>
             </section>
           )}
@@ -8922,16 +8991,8 @@ function FinanceComposer({
         setError('Enter the person or organization connected to this debt.');
         return;
       }
-      if (
-        !Number.isFinite(debtValue) ||
-        debtValue <= 0 ||
-        (debtSide === 'payable' && debtValue > numericAmount)
-      ) {
-        setError(
-          debtSide === 'payable'
-            ? 'Debt amount must be greater than zero and no more than the transaction amount.'
-            : 'Debt amount must be greater than zero.',
-        );
+      if (!Number.isFinite(debtValue) || debtValue <= 0) {
+        setError('Debt amount must be greater than zero.');
         return;
       }
       if (
