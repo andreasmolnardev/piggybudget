@@ -18,9 +18,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-var financeCollections = []string{"accounts", "transactions", "checkpoints", "budgets", "assets", "goals", "recurring_transactions", "obligations", "settlements"}
+var financeCollections = []string{"diagrams", "accounts", "transactions", "checkpoints", "budgets", "assets", "goals", "recurring_transactions", "obligations", "settlements"}
 
 var financeFields = map[string]map[string]bool{
+	"diagrams": {"title": true, "chart_type": true, "date_mode": true, "preset_period": true, "start_date": true, "end_date": true, "categories": true, "accounts": true, "sort_order": true},
 	"accounts": {
 		"name": true, "type": true, "currency": true, "opening_balance": true,
 		"opening_balance_date": true, "alert_below": true, "notes": true, "archived": true, "is_default": true,
@@ -35,7 +36,7 @@ var financeFields = map[string]map[string]bool{
 	},
 	"budgets": {
 		"name": true, "category": true, "amount": true, "unlimited": true, "start_date": true,
-		"end_date": true, "notes": true, "archived": true, "color": true, "recurring_monthly": true,
+		"end_date": true, "notes": true, "archived": true, "color": true, "recurring_monthly": true, "renewal_day": true,
 		"surplus_action": true, "surplus_target": true, "deficit_action": true, "deficit_source": true,
 	},
 	"assets": {
@@ -558,6 +559,9 @@ func createFinanceRecord(event *core.RequestEvent, collection string) error {
 	if collection == "transactions" && stringValue(input["type"]) == "transfer" {
 		return event.BadRequestError("use the transfers endpoint to create a paired transfer", nil)
 	}
+	if err := validateBudgetRenewalDay(collection, input); err != nil {
+		return event.BadRequestError(err.Error(), nil)
+	}
 	if err := validateFinanceLinks(event, collection, input, nil, user.Id); err != nil {
 		return event.BadRequestError(err.Error(), nil)
 	}
@@ -568,6 +572,14 @@ func createFinanceRecord(event *core.RequestEvent, collection string) error {
 	record := core.NewRecord(definition)
 	record.Set("owner", user.Id)
 	applyFinanceInput(record, collection, input)
+	if collection == "budgets" && record.GetFloat("renewal_day") == 0 {
+		record.Set("renewal_day", 1)
+	}
+	if collection == "diagrams" {
+		if err := validateDiagram(record); err != nil {
+			return event.BadRequestError(err.Error(), nil)
+		}
+	}
 	if collection == "recurring_transactions" {
 		if _, ok := input["interval"]; !ok {
 			record.Set("interval", 1)
@@ -637,6 +649,9 @@ func updateFinanceRecord(event *core.RequestEvent, collection string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateBudgetRenewalDay(collection, input); err != nil {
+		return event.BadRequestError(err.Error(), nil)
+	}
 	if err := validateFinanceLinks(event, collection, input, record, user.Id); err != nil {
 		return event.BadRequestError(err.Error(), nil)
 	}
@@ -680,6 +695,11 @@ func updateFinanceRecord(event *core.RequestEvent, collection string) error {
 	}
 	applyFinanceInput(record, collection, input)
 	record.Set("owner", user.Id)
+	if collection == "diagrams" {
+		if err := validateDiagram(record); err != nil {
+			return event.BadRequestError(err.Error(), nil)
+		}
+	}
 	if collection == "recurring_transactions" {
 		if err := validateRecurringTransaction(record); err != nil {
 			return event.BadRequestError(err.Error(), nil)
@@ -996,6 +1016,8 @@ func stringValue(value any) string {
 
 func financeSort(collection string) string {
 	switch collection {
+	case "diagrams":
+		return "sort_order,title,id"
 	case "accounts", "budgets", "goals":
 		return "name"
 	case "transactions", "checkpoints":
@@ -1190,4 +1212,49 @@ func checkpointWindows(account *core.Record, checkpoints, transactions []*core.R
 
 func moneyEqual(left, right float64) bool {
 	return math.Abs(left-right) < 0.000001
+}
+
+func validateBudgetRenewalDay(collection string, input map[string]any) error {
+	if collection != "budgets" {
+		return nil
+	}
+	value, exists := input["renewal_day"]
+	if !exists {
+		return nil
+	}
+	day, ok := value.(float64)
+	if !ok || day < 0 || day > 31 || math.Trunc(day) != day {
+		return fmt.Errorf("renewal_day must be an integer from 1 to 31")
+	}
+	if day == 0 {
+		input["renewal_day"] = float64(1)
+	}
+	return nil
+}
+
+func validateDiagram(record *core.Record) error {
+	if strings.TrimSpace(record.GetString("title")) == "" {
+		return fmt.Errorf("title is required")
+	}
+	switch record.GetString("chart_type") {
+	case "category-breakdown", "category-trend", "cash-flow", "net-worth":
+	default:
+		return fmt.Errorf("invalid chart type")
+	}
+	switch record.GetString("date_mode") {
+	case "custom":
+		start, end := record.GetDateTime("start_date").Time(), record.GetDateTime("end_date").Time()
+		if start.IsZero() || end.IsZero() || start.After(end) {
+			return fmt.Errorf("invalid custom date range")
+		}
+	case "preset":
+		switch record.GetString("preset_period") {
+		case "this-month", "last-month", "this-week", "last-7-days", "last-30-days", "last-3-months", "last-6-months":
+		default:
+			return fmt.Errorf("invalid preset period")
+		}
+	default:
+		return fmt.Errorf("invalid date mode")
+	}
+	return nil
 }

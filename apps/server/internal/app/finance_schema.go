@@ -25,6 +25,18 @@ type financeIndex struct {
 // path so test and newly-created databases get the same schema.
 func EnsureFinanceCollections(app core.App) error {
 	definitions := []financeCollectionDefinition{
+		{name: "diagrams", fields: []core.Field{
+			&core.TextField{Name: "owner", Required: true},
+			&core.TextField{Name: "title", Required: true},
+			&core.TextField{Name: "chart_type", Required: true},
+			&core.TextField{Name: "date_mode", Required: true},
+			&core.TextField{Name: "preset_period"},
+			&core.DateField{Name: "start_date"},
+			&core.DateField{Name: "end_date"},
+			&core.JSONField{Name: "categories"},
+			&core.JSONField{Name: "accounts"},
+			&core.NumberField{Name: "sort_order"},
+		}, indexes: []financeIndex{{"idx_diagrams_owner", "owner", false}}},
 		{
 			name: "accounts",
 			fields: []core.Field{
@@ -147,6 +159,7 @@ func EnsureFinanceCollections(app core.App) error {
 				&core.NumberField{Name: "amount"},
 				&core.BoolField{Name: "unlimited"},
 				&core.BoolField{Name: "recurring_monthly"},
+				&core.NumberField{Name: "renewal_day"},
 				&core.DateField{Name: "start_date"},
 				&core.DateField{Name: "end_date"},
 				&core.TextField{Name: "color"},

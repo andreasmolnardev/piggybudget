@@ -462,3 +462,87 @@ func containsJSONNumber(body string, value int) bool {
 	}
 	return response["balance"] == float64(value)
 }
+
+func TestValidateBudgetRenewalDay(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		valid bool
+		want  float64
+	}{
+		{float64(0), true, 1}, {float64(1), true, 1}, {float64(31), true, 31},
+		{float64(-1), false, 0}, {float64(32), false, 0}, {float64(1.5), false, 0}, {"15", false, 0},
+	} {
+		input := map[string]any{"renewal_day": tc.value}
+		err := validateBudgetRenewalDay("budgets", input)
+		if (err == nil) != tc.valid {
+			t.Errorf("value %v: error %v", tc.value, err)
+		}
+		if tc.valid && input["renewal_day"] != tc.want {
+			t.Errorf("value %v: got %v", tc.value, input["renewal_day"])
+		}
+	}
+}
+
+func TestBudgetRenewalDayHTTP(t *testing.T) {
+	server := newHTTPIntegrationServer(t)
+	owner := integrationUser(t, server.app, "renewal@example.com")
+	token := authToken(t, server, owner.GetString("email"))
+	for _, tc := range []struct {
+		body     string
+		status   int
+		expected string
+	}{
+		{`{"name":"Default"}`, http.StatusCreated, `"renewal_day":1`},
+		{`{"name":"Custom","renewal_day":31}`, http.StatusCreated, `"renewal_day":31`},
+		{`{"name":"Invalid","renewal_day":-1}`, http.StatusBadRequest, ""},
+		{`{"name":"Invalid","renewal_day":32}`, http.StatusBadRequest, ""},
+		{`{"name":"Invalid","renewal_day":1.5}`, http.StatusBadRequest, ""},
+	} {
+		status, _, body := integrationRequest(t, server, http.MethodPost, "/api/finance/budgets", tc.body, withContentType(bearerHeaders(token)))
+		if status != tc.status || (tc.expected != "" && !strings.Contains(body, tc.expected)) {
+			t.Errorf("request %s: status %d, body %s", tc.body, status, body)
+		}
+	}
+}
+
+func TestDiagramCRUDAndOwnership(t *testing.T) {
+	server := newHTTPIntegrationServer(t)
+	owner := integrationUser(t, server.app, "diagram-owner@example.com")
+	other := integrationUser(t, server.app, "diagram-other@example.com")
+	token := authToken(t, server, owner.GetString("email"))
+	otherToken := authToken(t, server, other.GetString("email"))
+	headers := withContentType(bearerHeaders(token))
+	status, _, body := integrationRequest(t, server, http.MethodPost, "/api/finance/diagrams", `{"title":"Spending","chart_type":"category-breakdown","date_mode":"preset","preset_period":"this-month"}`, headers)
+	if status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	var diagram map[string]any
+	if err := json.Unmarshal([]byte(body), &diagram); err != nil {
+		t.Fatal(err)
+	}
+	id := diagram["id"].(string)
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+		status, _, body = integrationRequest(t, server, method, "/api/finance/diagrams/"+id, `{}`, withContentType(bearerHeaders(otherToken)))
+		if status != http.StatusNotFound {
+			t.Fatalf("cross-user %s: %d %s", method, status, body)
+		}
+	}
+	status, _, body = integrationRequest(t, server, http.MethodGet, "/api/finance/diagrams", "", bearerHeaders(otherToken))
+	if status != http.StatusOK || strings.Contains(body, id) {
+		t.Fatalf("cross-user list: %d %s", status, body)
+	}
+	for _, payload := range []string{`{"chart_type":"wrong"}`, `{"date_mode":"custom","start_date":"2026-02-02","end_date":"2026-01-01"}`} {
+		status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/diagrams/"+id, payload, headers)
+		if status != http.StatusBadRequest {
+			t.Fatalf("invalid update: %d %s", status, body)
+		}
+	}
+	status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/diagrams/"+id, `{"title":"Updated"}`, headers)
+	if status != http.StatusOK || !strings.Contains(body, "Updated") {
+		t.Fatalf("update: %d %s", status, body)
+	}
+	status, _, body = integrationRequest(t, server, http.MethodDelete, "/api/finance/diagrams/"+id, "", bearerHeaders(token))
+	if status != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+}

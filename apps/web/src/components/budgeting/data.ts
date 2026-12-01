@@ -16,6 +16,26 @@ export const budgetColorPalette = [
   { name: 'Slate', value: '#7b8793' },
 ] as const;
 
+export type CustomDiagram = {
+  id: string;
+  title: string;
+  chartType: 'category-breakdown' | 'category-trend' | 'cash-flow' | 'net-worth';
+  dateMode: 'preset' | 'custom';
+  presetPeriod:
+    | 'this-month'
+    | 'last-month'
+    | 'this-week'
+    | 'last-7-days'
+    | 'last-30-days'
+    | 'last-3-months'
+    | 'last-6-months';
+  startDate?: string;
+  endDate?: string;
+  categories: string[];
+  accounts: string[];
+  sortOrder: number;
+};
+
 export type Transaction = {
   id: string;
   merchant: string;
@@ -122,6 +142,7 @@ export type Budget = {
   startDate?: string;
   endDate?: string;
   recurringMonthly?: boolean;
+  renewalDay?: number;
   archived?: boolean;
   notes?: string;
   surplusAction?: 'none' | 'carry' | 'push';
@@ -130,56 +151,128 @@ export type Budget = {
   deficitSource?: string;
 };
 
+export type BudgetCycle = { start: string; end: string };
+
+function monthOffset(month: string, offset: number) {
+  const date = new Date(`${month}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 7);
+}
+
+function renewalDate(month: string, day: number) {
+  const [year, value] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(year, value, 0)).getUTCDate();
+  return `${month}-${String(Math.min(Math.max(1, day), last)).padStart(2, '0')}`;
+}
+
+export function budgetCycleForMonth(budget: Budget, month: string): BudgetCycle {
+  const start = renewalDate(month, budget.recurringMonthly ? budget.renewalDay || 1 : 1);
+  const next = renewalDate(
+    monthOffset(month, 1),
+    budget.recurringMonthly ? budget.renewalDay || 1 : 1,
+  );
+  const endDate = new Date(`${next}T00:00:00Z`);
+  endDate.setUTCDate(endDate.getUTCDate() - 1);
+  const end = endDate.toISOString().slice(0, 10);
+  return {
+    start: budget.startDate && budget.startDate > start ? budget.startDate : start,
+    end: budget.endDate && budget.endDate < end ? budget.endDate : end,
+  };
+}
+
+export function activeBudgetCycle(budget: Budget, today: string): BudgetCycle {
+  if (!budget.recurringMonthly)
+    return { start: budget.startDate || '0000-01-01', end: budget.endDate || '9999-12-31' };
+  const month = today.slice(0, 7);
+  const cycle = budgetCycleForMonth(budget, month);
+  return today < cycle.start ? budgetCycleForMonth(budget, monthOffset(month, -1)) : cycle;
+}
+
+export function budgetCycleSpend(budget: Budget, transactions: Transaction[], cycle: BudgetCycle) {
+  return transactions
+    .filter(
+      (transaction) =>
+        transaction.kind === 'expense' &&
+        !transaction.isDraft &&
+        transaction.date >= cycle.start &&
+        transaction.date <= cycle.end &&
+        (transaction.budgetId
+          ? transaction.budgetId === budget.id
+          : transaction.category.toLocaleLowerCase() === budget.category.toLocaleLowerCase()),
+    )
+    .reduce((sum, transaction) => sum + (transaction.budgetAmount ?? transaction.amount), 0);
+}
+
 export function budgetCarryoverAdjustments(
   budgets: Budget[],
   transactions: Transaction[],
   month: string,
 ): Map<string, number> {
-  const previous = new Date(`${month}-01T00:00:00Z`);
-  if (!Number.isFinite(previous.getTime())) return new Map();
-  previous.setUTCMonth(previous.getUTCMonth() - 1);
-  const previousMonth = previous.toISOString().slice(0, 7);
-  const adjustments = new Map<string, number>();
-  const add = (category: string | undefined, amount: number) => {
-    if (category) {
-      const key = category.toLocaleLowerCase();
-      adjustments.set(key, (adjustments.get(key) ?? 0) + amount);
-    }
-  };
-
-  budgets
-    .filter(
-      (budget) =>
-        !budget.archived && !budget.unlimited && budget.startDate?.slice(0, 7) === previousMonth,
-    )
-    .forEach((budget) => {
-      const spent = transactions
-        .filter((transaction) => transaction.kind === 'expense' && !transaction.isDraft)
-        .filter(
-          (transaction) =>
-            transaction.date >= budget.startDate! &&
-            transaction.date <= (budget.endDate ?? `${previousMonth}-31`),
-        )
-        .filter((transaction) =>
-          transaction.budgetId
-            ? transaction.budgetId === budget.id
-            : transaction.category.toLocaleLowerCase() === budget.category.toLocaleLowerCase(),
-        )
-        .reduce((sum, transaction) => sum + (transaction.budgetAmount ?? transaction.amount), 0);
-      const difference = budget.limit - spent;
-      if (difference > 0.005) {
-        if (budget.surplusAction === 'carry') add(budget.category, difference);
-        if (budget.surplusAction === 'push') add(budget.surplusTarget, difference);
-      } else if (difference < -0.005) {
-        const deficit = -difference;
-        if (budget.deficitAction === 'carry') add(budget.category, -deficit);
-        if (budget.deficitAction === 'pull') {
-          add(budget.category, deficit);
-          add(budget.deficitSource, -deficit);
-        }
+  const starts = budgets
+    .filter((budget) => !budget.archived && !budget.unlimited && budget.startDate)
+    .map((budget) => budget.startDate!.slice(0, 7))
+    .filter((start) => start < month)
+    .sort();
+  let adjustments = new Map<string, number>();
+  if (!starts.length) return adjustments;
+  for (let current = starts[0]; current < month; current = monthOffset(current, 1)) {
+    const next = new Map<string, number>();
+    const add = (category: string | undefined, amount: number) => {
+      if (category) {
+        const key = category.toLocaleLowerCase();
+        next.set(key, (next.get(key) ?? 0) + amount);
       }
-    });
+    };
+    budgets
+      .filter(
+        (budget) =>
+          !budget.archived &&
+          !budget.unlimited &&
+          budget.startDate &&
+          (budget.recurringMonthly
+            ? budget.startDate.slice(0, 7) <= current
+            : budget.startDate.slice(0, 7) === current),
+      )
+      .forEach((budget) => {
+        const cycle = budgetCycleForMonth(budget, current);
+        if (cycle.end < cycle.start) return;
+        const difference =
+          Math.max(0, budget.limit + (adjustments.get(budget.category.toLocaleLowerCase()) ?? 0)) -
+          budgetCycleSpend(budget, transactions, cycle);
+        if (difference > 0.005) {
+          if (budget.surplusAction === 'carry') add(budget.category, difference);
+          if (budget.surplusAction === 'push') add(budget.surplusTarget, difference);
+        } else if (difference < -0.005) {
+          if (budget.deficitAction === 'carry') add(budget.category, difference);
+          if (budget.deficitAction === 'pull') {
+            add(budget.category, -difference);
+            add(budget.deficitSource, difference);
+          }
+        }
+      });
+    adjustments = next;
+  }
   return adjustments;
+}
+
+export function resolveBudgetForCycle(
+  budget: Budget,
+  transactions: Transaction[],
+  budgets: Budget[],
+  cycle: BudgetCycle,
+): Budget {
+  const month = cycle.start.slice(0, 7);
+  const adjustment =
+    budgetCarryoverAdjustments(budgets, transactions, month).get(
+      budget.category.toLocaleLowerCase(),
+    ) ?? 0;
+  return {
+    ...budget,
+    startDate: cycle.start,
+    endDate: cycle.end,
+    spent: budgetCycleSpend(budget, transactions, cycle),
+    limit: budget.unlimited ? budget.limit : Math.max(0, budget.limit + adjustment),
+  };
 }
 
 export function budgetNameForId(budgets: Budget[], budgetId?: string) {
@@ -315,6 +408,7 @@ export type Reconciliation = {
 };
 
 export type BudgetData = {
+  diagrams: CustomDiagram[];
   transactions: Transaction[];
   checkpoints: Checkpoint[];
   recurringTransactions: RecurringTransaction[];
@@ -332,6 +426,7 @@ export type BudgetData = {
 };
 
 export const emptyBudgetData: BudgetData = {
+  diagrams: [],
   transactions: [],
   checkpoints: [],
   recurringTransactions: [],
@@ -418,6 +513,7 @@ function transactionKind(record: RecordModel): TransactionKind {
 
 export async function loadBudgetData(): Promise<{ data: BudgetData; remote: boolean }> {
   const [
+    diagrams,
     transactions,
     checkpoints,
     accounts,
@@ -430,6 +526,7 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
     obligations,
     settlements,
   ] = await Promise.all([
+    getRecords('diagrams').catch(() => []),
     getRecords('transactions'),
     getRecords('checkpoints'),
     getRecords('accounts'),
@@ -499,6 +596,18 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
         : numberValue(record, 'income_amount'),
   }));
   const remoteData: BudgetData = {
+    diagrams: diagrams.map((record) => ({
+      id: record.id,
+      title: textValue(record, 'title'),
+      chartType: textValue(record, 'chart_type') as CustomDiagram['chartType'],
+      dateMode: textValue(record, 'date_mode') as CustomDiagram['dateMode'],
+      presetPeriod: textValue(record, 'preset_period') as CustomDiagram['presetPeriod'],
+      startDate: optionalDateValue(record, 'start_date'),
+      endDate: optionalDateValue(record, 'end_date'),
+      categories: Array.isArray(record.categories) ? record.categories.map(String) : [],
+      accounts: Array.isArray(record.accounts) ? record.accounts.map(String) : [],
+      sortOrder: numberValue(record, 'sort_order'),
+    })),
     recurringTransactions: recurringTransactions.map((record) => ({
       id: record.id,
       merchant: textValue(record, 'payee') || 'Recurring transaction',
@@ -570,11 +679,11 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
       limit: record.unlimited ? 0 : numberValue(record, 'limit', 'amount', 'target') || 1,
       unlimited: record.unlimited,
       color:
-        textValue(record, 'color') ||
-        budgetColorPalette[index % budgetColorPalette.length].value,
+        textValue(record, 'color') || budgetColorPalette[index % budgetColorPalette.length].value,
       startDate: optionalDateValue(record, 'start_date') || undefined,
       endDate: optionalDateValue(record, 'end_date') || undefined,
       recurringMonthly: Boolean(record.recurring_monthly),
+      renewalDay: numberValue(record, 'renewal_day') || 1,
       archived: Boolean(record.archived),
       notes: textValue(record, 'notes') || undefined,
       surplusAction: (textValue(record, 'surplus_action') as Budget['surplusAction']) || 'none',
@@ -731,4 +840,48 @@ export async function loadBudgetData(): Promise<{ data: BudgetData; remote: bool
     };
   }
   return { data: remoteData, remote: true };
+}
+
+export function budgetSpendPace(budget: Budget, today = new Date().toISOString().slice(0, 10)) {
+  if (budget.recurringMonthly && !budget.endDate) {
+    const cycle = activeBudgetCycle(budget, today);
+    budget = { ...budget, startDate: cycle.start, endDate: cycle.end };
+  }
+  if (budget.unlimited || !budget.startDate || !budget.endDate) return null;
+  const start = Date.parse(`${budget.startDate.slice(0, 10)}T00:00:00Z`);
+  const end = Date.parse(`${budget.endDate.slice(0, 10)}T00:00:00Z`);
+  const current = Date.parse(`${today}T00:00:00Z`);
+  if (![start, end, current].every(Number.isFinite) || end < start) return null;
+
+  const dayMs = 24 * 60 * 60 * 1000;
+  const daysInPeriod = Math.floor((end - start) / dayMs) + 1;
+  if (current < start) {
+    return {
+      availablePerDay: budget.limit / daysInPeriod,
+      status: 'Starts later',
+      dailyLabel: 'per day',
+    };
+  }
+  if (current > end) {
+    return {
+      availablePerDay: budget.limit / daysInPeriod,
+      status: budget.spent > budget.limit + 0.005 ? 'Over limit' : 'Within limit',
+      dailyLabel: 'average per day',
+    };
+  }
+  const elapsedDays = Math.max(
+    0,
+    Math.min(daysInPeriod, Math.floor((current - start) / dayMs) + 1),
+  );
+  const daysRemaining = Math.max(1, daysInPeriod - elapsedDays + 1);
+  const expectedSpent = budget.limit * (elapsedDays / daysInPeriod);
+  const availablePerDay = Math.max(0, budget.limit - budget.spent) / daysRemaining;
+  const status =
+    budget.spent > budget.limit + 0.005
+      ? 'Over limit'
+      : budget.spent > expectedSpent + 0.005
+        ? 'Above pace'
+        : 'On track';
+
+  return { availablePerDay, status, dailyLabel: 'available per day' };
 }
