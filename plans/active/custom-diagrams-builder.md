@@ -96,8 +96,10 @@ Let users create, edit, delete, and view saved custom Diagrams from the Dashboar
 
 ## Progress
 
-- Draft completed; awaiting explicit implementation approval.
+- [x] Slice 1 — Persistence & API (`diagrams` collection migration, `/api/finance/diagrams` CRUD, Go tests, `pnpm generate`)
+- [x] Slice 2 — Pure Aggregation & Filter Helpers (`diagrams.ts` + `diagrams.test.ts`)
+- [x] Slice 3 — Diagram Create/Edit Modal + Dashboard Integration
 
 ## Delivery
 
-- Not started (`implementation_approved: false`).
+- Implemented and verified (`go test ./...`, `pnpm check`); PR opened for review.

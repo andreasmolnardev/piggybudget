@@ -504,3 +504,45 @@ func TestBudgetRenewalDayHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagramCRUDAndOwnership(t *testing.T) {
+	server := newHTTPIntegrationServer(t)
+	owner := integrationUser(t, server.app, "diagram-owner@example.com")
+	other := integrationUser(t, server.app, "diagram-other@example.com")
+	token := authToken(t, server, owner.GetString("email"))
+	otherToken := authToken(t, server, other.GetString("email"))
+	headers := withContentType(bearerHeaders(token))
+	status, _, body := integrationRequest(t, server, http.MethodPost, "/api/finance/diagrams", `{"title":"Spending","chart_type":"category-breakdown","date_mode":"preset","preset_period":"this-month"}`, headers)
+	if status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	var diagram map[string]any
+	if err := json.Unmarshal([]byte(body), &diagram); err != nil {
+		t.Fatal(err)
+	}
+	id := diagram["id"].(string)
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+		status, _, body = integrationRequest(t, server, method, "/api/finance/diagrams/"+id, `{}`, withContentType(bearerHeaders(otherToken)))
+		if status != http.StatusNotFound {
+			t.Fatalf("cross-user %s: %d %s", method, status, body)
+		}
+	}
+	status, _, body = integrationRequest(t, server, http.MethodGet, "/api/finance/diagrams", "", bearerHeaders(otherToken))
+	if status != http.StatusOK || strings.Contains(body, id) {
+		t.Fatalf("cross-user list: %d %s", status, body)
+	}
+	for _, payload := range []string{`{"chart_type":"wrong"}`, `{"date_mode":"custom","start_date":"2026-02-02","end_date":"2026-01-01"}`} {
+		status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/diagrams/"+id, payload, headers)
+		if status != http.StatusBadRequest {
+			t.Fatalf("invalid update: %d %s", status, body)
+		}
+	}
+	status, _, body = integrationRequest(t, server, http.MethodPatch, "/api/finance/diagrams/"+id, `{"title":"Updated"}`, headers)
+	if status != http.StatusOK || !strings.Contains(body, "Updated") {
+		t.Fatalf("update: %d %s", status, body)
+	}
+	status, _, body = integrationRequest(t, server, http.MethodDelete, "/api/finance/diagrams/"+id, "", bearerHeaders(token))
+	if status != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+}

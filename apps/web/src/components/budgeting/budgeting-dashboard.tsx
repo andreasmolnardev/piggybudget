@@ -31,6 +31,23 @@ import {
 } from 'lucide-react';
 import type { RecordModel } from 'pocketbase';
 import { useTheme } from 'next-themes';
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as ChartTooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts';
+import { DiagramEditor } from './diagram-editor';
+import {
+  categoryBreakdown,
+  categoryTrend,
+  filterDiagramTransactions,
+  resolveDiagramDateRange,
+} from './diagrams';
 import type { SidebarTab } from '../sidebar';
 import type { UserProfile } from '../../profile';
 import { apiBaseUrl, apiErrorFromResponse, apiFetch } from '../../api/client';
@@ -57,6 +74,7 @@ import type {
   AssetPosition,
   Budget,
   BudgetData,
+  CustomDiagram,
   Checkpoint,
   Goal,
   GoalContribution,
@@ -938,8 +956,6 @@ type DashboardPeriod =
   | 'last-30-days'
   | 'last-3-months'
   | 'last-6-months';
-type DashboardDiagram =
-  'cash-flow' | 'spending-category' | 'income-expenses' | 'account-balances' | 'net-worth-history';
 type AssetValuation = {
   asset: string;
   position: string;
@@ -948,9 +964,10 @@ type AssetValuation = {
   as_of: string;
 };
 
-function readDashboardDiagram(userId: string): DashboardDiagram {
+function readDashboardDiagram(userId: string): string {
   try {
     const saved = localStorage.getItem(`piggybudget:dashboard-diagram:${userId}`);
+    if (saved?.startsWith('custom:')) return saved;
     if (
       saved === 'cash-flow' ||
       saved === 'spending-category' ||
@@ -1728,6 +1745,92 @@ function FinanceHelper({
   );
 }
 
+function CustomDiagramChart({
+  diagram,
+  data,
+  valuations,
+}: {
+  diagram: CustomDiagram;
+  data: BudgetData;
+  valuations: AssetValuation[];
+}) {
+  const range = resolveDiagramDateRange(diagram);
+  if (!range)
+    return <div className="chart-empty">Choose a valid date range to preview this diagram.</div>;
+  const transactions = filterDiagramTransactions(
+    data.transactions,
+    range,
+    diagram.categories,
+    diagram.accounts,
+  );
+  if (diagram.chartType === 'category-breakdown') {
+    const items = categoryBreakdown(transactions).map(({ category, spent }) => ({
+      label: category,
+      value: spent,
+    }));
+    return (
+      <DashboardMetricBars
+        items={items}
+        tone="expense"
+        emptyMessage="No expenses in this date range."
+      />
+    );
+  }
+  if (diagram.chartType === 'category-trend') {
+    const series = categoryTrend(transactions, range, diagram.categories);
+    const categories = series.length ? Object.keys(series[0].values) : [];
+    if (!categories.length)
+      return <div className="chart-empty">No expenses in this date range.</div>;
+    const colors = ['#5f8d7e', '#d68b5e', '#8e82b9', '#6b9ab8', '#d27984', '#c49a45'];
+    const points = series.map(({ month, values }) => ({ month, ...values }));
+    return (
+      <div style={{ width: '100%', height: 280 }}>
+        <ResponsiveContainer>
+          <LineChart data={points}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="month" />
+            <YAxis />
+            <ChartTooltip />
+            <Legend />
+            {categories.map((category, index) => (
+              <Line key={category} dataKey={category} stroke={colors[index % colors.length]} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    );
+  }
+  if (diagram.chartType === 'cash-flow') {
+    return (
+      <IncomeExpensesChart
+        income={transactions
+          .filter((t) => t.kind === 'income')
+          .reduce((sum, t) => sum + recognizedIncomeAmount(t), 0)}
+        expenses={transactions
+          .filter((t) => t.kind === 'expense')
+          .reduce((sum, t) => sum + t.amount, 0)}
+      />
+    );
+  }
+  const accounts = data.accounts.filter(
+    (account) => !diagram.accounts.length || diagram.accounts.includes(account.id),
+  );
+  return (
+    <NetWorthHistoryChart
+      accounts={accounts}
+      transactions={topLevelTransactions(data.transactions)}
+      checkpoints={data.checkpoints}
+      assets={diagram.accounts.length ? [] : data.assets}
+      assetPositions={diagram.accounts.length ? [] : data.assetPositions}
+      assetGroups={data.assetGroups}
+      valuations={valuations}
+      start={new Date(`${range.startDate}T12:00:00`)}
+      end={new Date(`${range.endDate}T12:00:00`)}
+      period="last-6-months"
+    />
+  );
+}
+
 function DashboardView({
   data,
   userId,
@@ -1761,11 +1864,16 @@ function DashboardView({
   onToggleCleared: (transaction: Transaction) => void;
   onOpenBudget: (budget: Budget) => void;
 }) {
-  const [diagram, setDiagram] = useState<DashboardDiagram>(() => readDashboardDiagram(userId));
+  const [diagram, setDiagram] = useState<string>(() => readDashboardDiagram(userId));
+  const [editor, setEditor] = useState<'new' | 'edit' | null>(null);
+  const selectedCustom = data.diagrams.find((item) => `custom:${item.id}` === diagram);
   const [assetValuations, setAssetValuations] = useState<AssetValuation[]>([]);
   useEffect(() => {
     let cancelled = false;
-    if (!remote || diagram !== 'net-worth-history') {
+    if (
+      !remote ||
+      (diagram !== 'net-worth-history' && selectedCustom?.chartType !== 'net-worth' && !editor)
+    ) {
       setAssetValuations([]);
       return;
     }
@@ -1781,7 +1889,7 @@ function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [data.assets, data.assetPositions, diagram, remote]);
+  }, [data.assets, data.assetPositions, diagram, remote, selectedCustom?.chartType, editor]);
   useEffect(() => {
     try {
       localStorage.setItem(`piggybudget:dashboard-diagram:${userId}`, diagram);
@@ -1866,7 +1974,7 @@ function DashboardView({
                 aria-label="Dashboard diagram"
                 value={diagram}
                 onChange={(event) => {
-                  setDiagram(event.target.value as DashboardDiagram);
+                  setDiagram(event.target.value);
                 }}
               >
                 <option value="cash-flow">Money in/out</option>
@@ -1874,10 +1982,15 @@ function DashboardView({
                 <option value="income-expenses">Income vs expenses</option>
                 <option value="account-balances">Account balances</option>
                 <option value="net-worth-history">Net worth over time</option>
+                {data.diagrams.map((item) => (
+                  <option key={item.id} value={`custom:${item.id}`}>
+                    {item.title}
+                  </option>
+                ))}
               </AppSelect>
             }
             action={
-              diagram !== 'account-balances' ? (
+              !selectedCustom && diagram !== 'account-balances' ? (
                 <AppSelect
                   className="select-button"
                   aria-label="Chart date range"
@@ -1895,7 +2008,21 @@ function DashboardView({
               ) : undefined
             }
           />
-          {diagram === 'cash-flow' ? (
+          <div className="flex flex-wrap gap-2 mb-3">
+            <button className="button" type="button" onClick={() => setEditor('new')}>
+              + New diagram
+            </button>
+            {selectedCustom && (
+              <button className="button" type="button" onClick={() => setEditor('edit')}>
+                Edit
+              </button>
+            )}
+          </div>
+          {selectedCustom ? (
+            <CustomDiagramChart diagram={selectedCustom} data={data} valuations={assetValuations} />
+          ) : diagram.startsWith('custom:') ? (
+            <div className="chart-empty">Diagram not found. Choose another diagram.</div>
+          ) : diagram === 'cash-flow' ? (
             period === 'last-3-months' || period === 'last-6-months' ? (
               <MonthlyMoneyInOutChart
                 transactions={currentTransactions}
@@ -1933,6 +2060,27 @@ function DashboardView({
           onOpenTransaction={onOpenTransaction}
         />
       </div>
+      {editor && (
+        <DiagramEditor
+          key={editor === 'edit' ? selectedCustom?.id : 'new'}
+          diagram={editor === 'edit' ? selectedCustom : undefined}
+          data={data}
+          onClose={() => setEditor(null)}
+          onSaved={(id) => {
+            setDiagram(`custom:${id}`);
+            setEditor(null);
+            onRefresh();
+          }}
+          onDeleted={() => {
+            setDiagram('cash-flow');
+            setEditor(null);
+            onRefresh();
+          }}
+          preview={(value) => (
+            <CustomDiagramChart diagram={value} data={data} valuations={assetValuations} />
+          )}
+        />
+      )}
       <div className="dashboard-grid dashboard-secondary-grid">
         <section className="panel">
           <SectionHeading

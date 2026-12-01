@@ -18,9 +18,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-var financeCollections = []string{"accounts", "transactions", "checkpoints", "budgets", "assets", "goals", "recurring_transactions", "obligations", "settlements"}
+var financeCollections = []string{"diagrams", "accounts", "transactions", "checkpoints", "budgets", "assets", "goals", "recurring_transactions", "obligations", "settlements"}
 
 var financeFields = map[string]map[string]bool{
+	"diagrams": {"title": true, "chart_type": true, "date_mode": true, "preset_period": true, "start_date": true, "end_date": true, "categories": true, "accounts": true, "sort_order": true},
 	"accounts": {
 		"name": true, "type": true, "currency": true, "opening_balance": true,
 		"opening_balance_date": true, "alert_below": true, "notes": true, "archived": true, "is_default": true,
@@ -574,6 +575,11 @@ func createFinanceRecord(event *core.RequestEvent, collection string) error {
 	if collection == "budgets" && record.GetFloat("renewal_day") == 0 {
 		record.Set("renewal_day", 1)
 	}
+	if collection == "diagrams" {
+		if err := validateDiagram(record); err != nil {
+			return event.BadRequestError(err.Error(), nil)
+		}
+	}
 	if collection == "recurring_transactions" {
 		if _, ok := input["interval"]; !ok {
 			record.Set("interval", 1)
@@ -689,6 +695,11 @@ func updateFinanceRecord(event *core.RequestEvent, collection string) error {
 	}
 	applyFinanceInput(record, collection, input)
 	record.Set("owner", user.Id)
+	if collection == "diagrams" {
+		if err := validateDiagram(record); err != nil {
+			return event.BadRequestError(err.Error(), nil)
+		}
+	}
 	if collection == "recurring_transactions" {
 		if err := validateRecurringTransaction(record); err != nil {
 			return event.BadRequestError(err.Error(), nil)
@@ -1005,6 +1016,8 @@ func stringValue(value any) string {
 
 func financeSort(collection string) string {
 	switch collection {
+	case "diagrams":
+		return "sort_order,title,id"
 	case "accounts", "budgets", "goals":
 		return "name"
 	case "transactions", "checkpoints":
@@ -1215,6 +1228,33 @@ func validateBudgetRenewalDay(collection string, input map[string]any) error {
 	}
 	if day == 0 {
 		input["renewal_day"] = float64(1)
+	}
+	return nil
+}
+
+func validateDiagram(record *core.Record) error {
+	if strings.TrimSpace(record.GetString("title")) == "" {
+		return fmt.Errorf("title is required")
+	}
+	switch record.GetString("chart_type") {
+	case "category-breakdown", "category-trend", "cash-flow", "net-worth":
+	default:
+		return fmt.Errorf("invalid chart type")
+	}
+	switch record.GetString("date_mode") {
+	case "custom":
+		start, end := record.GetDateTime("start_date").Time(), record.GetDateTime("end_date").Time()
+		if start.IsZero() || end.IsZero() || start.After(end) {
+			return fmt.Errorf("invalid custom date range")
+		}
+	case "preset":
+		switch record.GetString("preset_period") {
+		case "this-month", "last-month", "this-week", "last-7-days", "last-30-days", "last-3-months", "last-6-months":
+		default:
+			return fmt.Errorf("invalid preset period")
+		}
+	default:
+		return fmt.Errorf("invalid date mode")
 	}
 	return nil
 }

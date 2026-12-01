@@ -104,8 +104,10 @@ Make Monthly Recurring Budgets accurate and consistent across the Dashboard and 
 
 ## Progress
 
-- Draft completed; awaiting explicit implementation approval.
+- [x] Slice 1 — Backend Schema & API (`renewal_day` migration, validation, Go tests, `pnpm generate`)
+- [x] Slice 2 — Pure Cycle, Carryover & Spend Pace Helpers (`data.ts` + `data.test.ts`)
+- [x] Slice 3 — Dashboard, Budgets View & Form UI
 
 ## Delivery
 
-- Not started (`implementation_approved: false`).
+- Implemented and verified (`go test ./...`, `pnpm check`); PR opened for review.
