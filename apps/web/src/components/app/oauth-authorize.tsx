@@ -171,6 +171,7 @@ export function OAuthAuthorizePage() {
     try {
       const result = await apiRequest<{ redirect_url: string }>('/api/oauth/authorize', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           client_id: clientId,
           redirect_uri: redirectUri,
