@@ -8,6 +8,10 @@ export default defineConfig({
   server: {
     open: false,
     watch: { usePolling: true, interval: 500 },
-    proxy: { '/api': 'http://localhost:8090' },
+    proxy: {
+      '/api': 'http://localhost:8090',
+      '/mcp': 'http://localhost:8090',
+      '/.well-known': 'http://localhost:8090',
+    },
   },
 });

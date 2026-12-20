@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import type { RecordModel } from 'pocketbase';
 import { useTheme } from 'next-themes';
+import { McpConnectionsSettings } from '../app/mcp-connections-settings';
 import {
   LineChart,
   Line,
@@ -7468,16 +7469,19 @@ function SettingsView({
             <p>{selectedSection.description}</p>
           </header>
           {activeSection === 'profile' && (
-            <article className="panel settings-card">
-              <div className="profile-large">{profile.initials}</div>
-              <div>
-                <h3>{profile.name}</h3>
-                <p>{profile.email || 'No email on file'}</p>
-                <button className="text-button" type="button" onClick={() => setProfileOpen(true)}>
-                  Edit profile and security <ArrowRight size={14} />
-                </button>
-              </div>
-            </article>
+            <div className="space-y-4">
+              <article className="panel settings-card">
+                <div className="profile-large">{profile.initials}</div>
+                <div>
+                  <h3>{profile.name}</h3>
+                  <p>{profile.email || 'No email on file'}</p>
+                  <button className="text-button" type="button" onClick={() => setProfileOpen(true)}>
+                    Edit profile and security <ArrowRight size={14} />
+                  </button>
+                </div>
+              </article>
+              <McpConnectionsSettings accounts={data.accounts} onMessage={onMessage} />
+            </div>
           )}
           {activeSection === 'accounts' && (
             <article className="panel settings-card">

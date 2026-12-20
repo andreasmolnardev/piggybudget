@@ -16,6 +16,7 @@ Piggybudget is a single-binary personal finance application built on the Slopsta
   - `finance.go`, `finance_schema.go`, `finance_alerts.go`: Protected `/api/finance/*` CRUD routes, ownership/link validation, account summaries, reconciliation checkpoints, and alerts.
   - `recurring_transactions.go`, `transaction_splits.go`, `transaction_attachments.go`, `asset_groups.go`, `asset_valuations.go`, `goal_recurring_contributions.go`, `obligations.go`: Domain-specific finance handlers.
   - `auth.go`, `sso_auth.go`, `guest_auth.go`, `app_passwords.go`, `authorization.go`, `ownership.go`: Auth, SSO, permissions, and owner-scoping.
+  - `mcp_oauth_schema.go`, `mcp_oauth.go`, `mcp_server.go`: Built-in OAuth 2.1 authorization server (`/.well-known/*`, `/api/oauth/*`, `/oauth/authorize`) and scoped Streamable HTTP MCP endpoint (`/mcp`) with `read`/`write`/`delete` and per-account grants.
   - `openapi.go`: OpenAPI spec generation.
   - `backup_command.go`, `backup_encryption.go`: Scheduled backups and restore tooling.
 - **Migrations (`apps/server/pb_migrations/`)**: Additive PocketBase Go migrations. Applied migrations are never modified; schema changes add a new migration file.

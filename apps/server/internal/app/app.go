@@ -54,6 +54,9 @@ func Register(pb *pocketbase.PocketBase, config Config, api huma.API) error {
 		if err := EnsureCalDAVChanges(e.App); err != nil {
 			return err
 		}
+		if err := EnsureMCPOAuthCollections(e.App); err != nil {
+			return err
+		}
 		return applyBackupConfig(e.App, config)
 	})
 	protectUserAdminFlag(pb, config)
@@ -216,6 +219,8 @@ func protectUserAdminFlag(pb *pocketbase.PocketBase, config Config) {
 func registerRoutes(e *core.ServeEvent, config Config, api huma.API) {
 	httpapi.RegisterOpenAPIDocs(e, api)
 	registerAuthRoutes(e, config)
+	registerMCPOAuthRoutes(e, config)
+	registerMCPRoutes(e, config)
 	registerAppPasswordRoutes(e)
 	registerCalendarIORoutes(e)
 	registerOccurrenceRoutes(e)
