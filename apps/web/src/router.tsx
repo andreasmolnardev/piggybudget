@@ -11,6 +11,13 @@ import { App } from './app';
 import { AuthScreen } from './components/app/auth-screen';
 import { pb } from './api/pocketbase';
 import { SsoAdminPage } from './components/app/sso-admin';
+import { OAuthAuthorizePage } from './components/app/oauth-authorize';
+
+function safeRedirectTarget(): string {
+  const raw = new URLSearchParams(window.location.search).get('redirect') ?? '';
+  if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
+  return '/';
+}
 
 const rootRoute = createRootRoute({ component: Outlet });
 
@@ -37,7 +44,14 @@ function AuthRoute({ mode }: { mode: 'login' | 'register' }) {
   useEffect(
     () =>
       pb.authStore.onChange((_token, record) => {
-        if (record) void navigate({ to: '/', replace: true });
+        if (record) {
+          const target = safeRedirectTarget();
+          if (target !== '/') {
+            window.location.assign(target);
+            return;
+          }
+          void navigate({ to: '/', replace: true });
+        }
       }),
     [navigate],
   );
@@ -69,11 +83,18 @@ const ssoAdminRoute = createRoute({
   component: SsoAdminPage,
 });
 
+const oauthAuthorizeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/oauth/authorize',
+  component: OAuthAuthorizePage,
+});
+
 const routeTree = rootRoute.addChildren([
   authenticatedRoute.addChildren(financeRoutes),
   loginRoute,
   registerRoute,
   ssoAdminRoute,
+  oauthAuthorizeRoute,
 ]);
 
 export const router = createRouter({ routeTree });

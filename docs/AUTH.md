@@ -36,3 +36,15 @@ Set `PIGGYBUDGET_SSO_ONLY=true` to block password sign-in while at least one OAu
 User emails are stored in lowercase and checked case-insensitively to stop duplicate accounts that differ only by letter case. Users cannot change their own admin, disabled, or registration status fields. OAuth identities cannot be attached to another user's account. Linking an identity from Settings requires the current password and a short-lived one-time server intent; the UI keeps at least one linked provider.
 
 An OAuth sign-in can use an identity already linked to that account. PiggyBudget rejects PocketBase's implicit email-match association, so a user must sign in and explicitly link a new identity from Settings. When verified email is required, a new OAuth account is rejected if the provider returns no email. Users without a password can request password recovery from Settings to set one before linking another identity. Password recovery remains available in SSO-only mode so account linking does not lock out OAuth-only users.
+
+## MCP OAuth 2.1 Server
+
+Piggybudget exposes a Streamable HTTP MCP server at `POST /mcp` protected by a built-in OAuth 2.1 authorization server:
+
+- **Discovery**: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, and `/.well-known/oauth-authorization-server`.
+- **Dynamic Client Registration**: `POST /api/oauth/register` (supports `none` and `client_secret_post`, rejects unsafe/wildcard redirect URIs).
+- **Consent Screen**: `/oauth/authorize` lets signed-in users choose permission checkbox rows (`read`, `write`, `delete`) and specific bank accounts before approving.
+- **Tokens & Revocation**: `POST /api/oauth/token` (PKCE `S256` authorization code + rotating refresh token), `POST /api/oauth/revoke`, plus `GET /api/oauth/tokens` and `DELETE /api/oauth/tokens/{id}` for Settings management.
+- **Enforcement**: Every `/mcp` tool call checks both the token's `can_read` / `can_write` / `can_delete` flags and its `account_ids` allowlist. Unauthenticated requests return `401` with a `WWW-Authenticate` `resource_metadata` header.
+
+Tokens and authorization codes are stored as SHA-256 hashes in locked PocketBase collections (`mcp_oauth_clients`, `mcp_oauth_codes`, `mcp_oauth_tokens`).
