@@ -1,4 +1,4 @@
-import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, checkpointGaps, checkpointsForTransactionPage, resolveBudgetForCycle, shiftMonthValue, sortBudgetTransactions } from './data';
+import { activeBudgetCycle, budgetCycleForMonth, budgetSpendPace, budgetTransactionFilterForMonth, checkpointGaps, checkpointsForTransactionPage, resolveBudgetForCycle, shiftMonthValue, sortBudgetTransactions } from './data';
 import { describe, expect, it } from 'vitest';
 import {
   budgetNameForId,
@@ -274,4 +274,58 @@ it('computes per-checkpoint gaps against prior checkpoint and transactions', () 
   const gaps = checkpointGaps(accounts, transactions, checkpoints);
   expect(gaps.find((g) => g.checkpoint.id === 'c1')?.gap).toBe(15);
   expect(gaps.find((g) => g.checkpoint.id === 'c2')?.gap).toBe(0);
+});
+
+describe('budgetTransactionFilterForMonth', () => {
+  it('builds expense filter for the full calendar month on standard budgets', () => {
+    const budget = {
+      id: 'b1',
+      category: 'Groceries',
+      spent: 100,
+      limit: 500,
+      color: 'green',
+    } as Budget;
+    expect(budgetTransactionFilterForMonth(budget, '2026-02')).toEqual({
+      kind: 'expense',
+      category: 'Groceries',
+      fromDate: '2026-02-01',
+      toDate: '2026-02-28',
+    });
+  });
+
+  it('uses the renewal cycle window for monthly recurring budgets', () => {
+    const budget = {
+      id: 'b2',
+      category: 'Dining',
+      spent: 50,
+      limit: 200,
+      color: 'orange',
+      recurringMonthly: true,
+      renewalDay: 15,
+    } as Budget;
+    expect(budgetTransactionFilterForMonth(budget, '2026-05')).toEqual({
+      kind: 'expense',
+      category: 'Dining',
+      fromDate: '2026-05-15',
+      toDate: '2026-06-14',
+    });
+  });
+
+  it('clamps non-recurring budgets to their configured date range', () => {
+    const budget = {
+      id: 'b3',
+      category: 'Travel',
+      spent: 0,
+      limit: 800,
+      color: 'blue',
+      startDate: '2026-04-10',
+      endDate: '2026-04-20',
+    } as Budget;
+    expect(budgetTransactionFilterForMonth(budget, '2026-04')).toEqual({
+      kind: 'expense',
+      category: 'Travel',
+      fromDate: '2026-04-10',
+      toDate: '2026-04-20',
+    });
+  });
 });
