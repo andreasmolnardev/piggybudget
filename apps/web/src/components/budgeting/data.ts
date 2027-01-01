@@ -921,6 +921,27 @@ export function shiftMonthValue(monthValue: string, delta: number): string {
   return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+export function budgetTransactionFilterForMonth(
+  budget: Budget,
+  monthValue: string,
+): { kind: 'expense'; category: string; fromDate: string; toDate: string } {
+  const [year, month] = monthValue.split('-').map(Number);
+  const start = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  const cycle = budget.recurringMonthly
+    ? budgetCycleForMonth(budget, monthValue)
+    : {
+        start: budget.startDate && budget.startDate > start ? budget.startDate : start,
+        end: budget.endDate && budget.endDate < end ? budget.endDate : end,
+      };
+  return {
+    kind: 'expense',
+    category: budget.category,
+    fromDate: cycle.start,
+    toDate: cycle.end,
+  };
+}
+
 export function sortBudgetTransactions(
   transactions: Transaction[],
   sort: BudgetTransactionSort,

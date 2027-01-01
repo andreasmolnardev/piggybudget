@@ -4,7 +4,7 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FinanceSearch } from './components/app/finance-search';
 import { Sidebar, type SidebarTab } from './components/sidebar';
-import { BudgetingDashboard } from './components/budgeting/budgeting-dashboard';
+import { BudgetingDashboard, type TransactionFilters } from './components/budgeting/budgeting-dashboard';
 import { emptyBudgetData, type FinanceRecordTarget } from './components/budgeting/data';
 import { budgetDataQueryKey, budgetDataQueryOptions } from './components/budgeting/query';
 import { pb } from './api/pocketbase';
@@ -117,6 +117,8 @@ export function App() {
   const [searchClosing, setSearchClosing] = useState(false);
   const [searchTarget, setSearchTarget] = useState<FinanceRecordTarget | null>(null);
   const [transactionSearchTerm, setTransactionSearchTerm] = useState('');
+  const [transactionFilterPreset, setTransactionFilterPreset] =
+    useState<Partial<TransactionFilters> | null>(null);
   const budgetQuery = useQuery(budgetDataQueryOptions(userId));
   const data = budgetQuery.data?.data ?? emptyBudgetData;
   const remote = budgetQuery.data?.remote ?? false;
@@ -204,11 +206,26 @@ export function App() {
   const closeSearch = () => setSearchClosing(true);
   const handleSearchTargetHandled = useCallback(() => setSearchTarget(null), []);
   const handleTransactionSearchHandled = useCallback(() => setTransactionSearchTerm(''), []);
+  const handleTransactionFilterPresetHandled = useCallback(
+    () => setTransactionFilterPreset(null),
+    [],
+  );
 
-  const onNavigate = (tab: SidebarTab) => {
-    scrollPositions.current.set(pathname, window.scrollY);
-    void navigate({ to: routeForTab[tab] });
-  };
+  const onNavigate = useCallback(
+    (tab: SidebarTab) => {
+      scrollPositions.current.set(pathname, window.scrollY);
+      void navigate({ to: routeForTab[tab] });
+    },
+    [navigate, pathname],
+  );
+
+  const handleOpenBudgetTransactions = useCallback(
+    (preset: Partial<TransactionFilters>) => {
+      setTransactionFilterPreset(preset);
+      onNavigate('transactions');
+    },
+    [onNavigate],
+  );
 
   const refresh = useCallback(() => {
     if (!userId) return;
@@ -268,6 +285,9 @@ export function App() {
               onRecordTargetHandled={handleSearchTargetHandled}
               transactionSearchTerm={transactionSearchTerm}
               onTransactionSearchHandled={handleTransactionSearchHandled}
+              transactionFilterPreset={transactionFilterPreset}
+              onTransactionFilterPresetHandled={handleTransactionFilterPresetHandled}
+              onOpenBudgetTransactions={handleOpenBudgetTransactions}
             />
           </div>
         </div>
