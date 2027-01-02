@@ -1,29 +1,26 @@
-.PHONY: dev build test lint docker migrate generate compatibility
+.PHONY: dev build test lint docker migrate generate
 
 dev:
 	pnpm dev
 
 build:
 	pnpm build
-	go build ./apps/server/cmd/piggybudget
+	cd apps/server && blood build
 
 test:
 	pnpm test
-	go test ./...
+	cd apps/server && blood test --engine vm
 
 lint:
 	pnpm lint
-	gofmt -d apps/server
+	cd apps/server && blood lint
 
 generate:
 	pnpm generate:api
 	pnpm generate:client
 
 docker:
-	docker buildx build --load -t piggybudget:dev .
+	docker build -t slopstack .
 
 migrate:
-	go run ./apps/server/cmd/piggybudget migrate up
-
-compatibility:
-	sh scripts/backup-restore-smoke-test.sh
+	cd apps/server && blood run -- migrate

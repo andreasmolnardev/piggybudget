@@ -1,0 +1,78 @@
+namespace piggybudget_server
+
+pub struct Config {
+    pub http_address: str
+    pub public_url: str
+    pub secure_cookies: bool
+    pub registration_enabled: bool
+    pub sso_only: bool
+    pub require_verified_email: bool
+    pub log_level: str
+    pub storage_path: str
+    pub public_dir: str
+    pub jwt_secret: str
+    pub version: str
+    pub development: bool
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
+    Config {
+        http_address: env_or("SLOPSTACK_HTTP_ADDRESS", "0.0.0.0:8090")
+        public_url: env_or("SLOPSTACK_PUBLIC_URL", "http://localhost:8090")
+        secure_cookies: env_bool("SLOPSTACK_SECURE_COOKIES", false)
+        registration_enabled: env_bool("SLOPSTACK_REGISTRATION_ENABLED", true)
+        sso_only: env_bool("SLOPSTACK_SSO_ONLY", false)
+        require_verified_email: env_bool("SLOPSTACK_REQUIRE_VERIFIED_EMAIL", false)
+        log_level: env_or("SLOPSTACK_LOG_LEVEL", "info")
+        storage_path: env_or("SLOPSTACK_STORAGE_PATH", "pb_data/data.db")
+        public_dir: env_or("SLOPSTACK_PUBLIC_DIR", "apps/web/dist")
+        jwt_secret: env_or("SLOPSTACK_JWT_SECRET", "slopstack-dev-secret-change-in-production-32b")
+        version: load_version()
+        development: env_bool("SLOPSTACK_DEVELOPMENT", false)
+    }
+}
+
+pub fn parse_port(addr: str) -> u16 {
+    let parts = addr.split(":")
+    if parts.len() == 0 {
+        return 8090u16
+    }
+    let last = parts[parts.len() - 1]
+    let parsed = std.num.parse_u64(last) ?? 8090u64
+    if parsed == 0 || parsed > 65535 {
+        return 8090u16
+    }
+    parsed.to_u16()
+}
+
+priv fn load_version() -> str needs { std.sys.Env, std.sys.Fs } {
+    let from_env = env_or("SLOPSTACK_VERSION", "").trim()
+    if !from_env.is_empty() {
+        return from_env
+    }
+    let from_file = (std.sys.Fs.read_text("VERSION") ?? "").trim()
+    if !from_file.is_empty() {
+        return from_file
+    }
+    "dev"
+}
+
+priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    let val = std.sys.Env.var(key) ?? ""
+    if val.is_empty() {
+        return fallback.clone()
+    }
+    val
+}
+
+priv fn env_bool(key: str, fallback: bool) -> bool needs { std.sys.Env } {
+    let val = std.sys.Env.var(key) ?? ""
+    if val.is_empty() {
+        return fallback
+    }
+    match std.text.ascii_lower_str(val.trim()) {
+        "1" | "true" | "yes" => true
+        "0" | "false" | "no" => false
+        _ => fallback
+    }
+}

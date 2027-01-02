@@ -1,0 +1,252 @@
+namespace piggybudget_server
+
+pub fn openapi_document(config: Config) -> str {
+    let version = config.version
+    let public_url = config.public_url
+    """
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Slopstack API",
+    "version": "$version"
+  },
+  "servers": [
+    {
+      "url": "$public_url"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "pocketbaseAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "Todo": {
+        "type": "object",
+        "required": ["id", "title", "description", "priority", "completed", "due_date", "created", "updated"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "priority": { "type": "string" },
+          "completed": { "type": "boolean" },
+          "due_date": { "type": "string" },
+          "created": { "type": "string" },
+          "updated": { "type": "string" }
+        }
+      },
+      "TodoWrite": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "priority": { "type": "string" },
+          "completed": { "type": "boolean" },
+          "due_date": { "type": "string" }
+        }
+      },
+      "ThemeTokens": {
+        "type": "object",
+        "required": ["primary", "accent", "radius"],
+        "properties": {
+          "primary": { "type": "string" },
+          "accent": { "type": "string" },
+          "radius": { "type": "string" }
+        }
+      },
+      "MotionPreferences": {
+        "type": "object",
+        "required": ["style", "duration", "easing"],
+        "properties": {
+          "style": { "type": "string" },
+          "duration": { "type": "string" },
+          "easing": { "type": "string" }
+        }
+      },
+      "UserPreferences": {
+        "type": "object",
+        "required": ["locale", "timeZone", "dateFormat", "timeFormat", "theme", "navigation", "themeTokens", "motion"],
+        "properties": {
+          "locale": { "type": "string" },
+          "timeZone": { "type": "string" },
+          "dateFormat": { "type": "string" },
+          "timeFormat": { "type": "string" },
+          "theme": { "type": "string" },
+          "navigation": { "type": "string" },
+          "themeTokens": { "$$ref": "#/components/schemas/ThemeTokens" },
+          "motion": { "$$ref": "#/components/schemas/MotionPreferences" }
+        }
+      },
+      "UserPreferencesPatchInputBody": {
+        "type": "object",
+        "properties": {
+          "locale": { "type": "string" },
+          "timeZone": { "type": "string" },
+          "dateFormat": { "type": "string" },
+          "timeFormat": { "type": "string" },
+          "theme": { "type": "string" },
+          "navigation": { "type": "string" },
+          "themeTokens": { "$$ref": "#/components/schemas/ThemeTokens" },
+          "motion": { "$$ref": "#/components/schemas/MotionPreferences" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/todos": {
+      "get": {
+        "operationId": "listTodos",
+        "summary": "List the current user's todos",
+        "tags": ["Todos"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$$ref": "#/components/schemas/Todo" } }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTodo",
+        "summary": "Create a todo for the current user",
+        "tags": ["Todos"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$$ref": "#/components/schemas/TodoWrite" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": { "$$ref": "#/components/schemas/Todo" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/todos/{id}": {
+      "get": {
+        "operationId": "getTodo",
+        "summary": "Get one of the current user's todos",
+        "tags": ["Todos"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$$ref": "#/components/schemas/Todo" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateTodo",
+        "summary": "Update one of the current user's todos",
+        "tags": ["Todos"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$$ref": "#/components/schemas/TodoWrite" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$$ref": "#/components/schemas/Todo" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTodo",
+        "summary": "Delete one of the current user's todos",
+        "tags": ["Todos"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "204": { "description": "No Content" }
+        }
+      }
+    },
+    "/api/me/preferences": {
+      "get": {
+        "operationId": "getMyPreferences",
+        "summary": "Get the current user's preferences",
+        "tags": ["Account"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$$ref": "#/components/schemas/UserPreferences" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateMyPreferences",
+        "summary": "Update the current user's preferences",
+        "tags": ["Account"],
+        "security": [{ "pocketbaseAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$$ref": "#/components/schemas/UserPreferencesPatchInputBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$$ref": "#/components/schemas/UserPreferences" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+}
+
+pub fn docs_html() -> str {
+    "<!doctype html><html><body><redoc spec-url=\"/openapi.json\"></redoc><script src=\"https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js\"></script></body></html>"
+}
+
+pub fn export_openapi(config: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("openapi")?
+    let path = "openapi/openapi.json"
+    let doc = openapi_document(config)
+    std.sys.write_text(path, "$doc\n")?
+    path
+}

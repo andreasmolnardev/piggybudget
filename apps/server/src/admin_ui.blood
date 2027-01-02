@@ -1,0 +1,162 @@
+namespace piggybudget_server
+
+/// Serves the PocketBase-compatible Admin Dashboard GUI at `/_/`.
+pub fn admin_dashboard_html() -> str {
+    """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Slopstack Blood — PocketBase Admin UI</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --danger:#f87171; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; min-height:100vh; }
+    aside { width:240px; background:var(--panel); border-right:1px solid var(--border); padding:16px; display:flex; flex-direction:column; gap:8px; }
+    main { flex:1; padding:24px; overflow:auto; }
+    h1 { font-size:16px; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+    h2 { font-size:18px; margin:0 0 12px; }
+    .nav-btn { width:100%; text-align:left; background:transparent; color:var(--text); border:1px solid transparent; padding:8px 10px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; }
+    .nav-btn:hover, .nav-btn.active { background:#0f172a; border-color:var(--border); color:var(--accent); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; }
+    input, button, select { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--border); background:#0f172a; color:var(--text); }
+    button.primary { background:var(--accent); color:#0f172a; border-color:var(--accent); font-weight:600; cursor:pointer; }
+    button.danger { background:transparent; color:var(--danger); border-color:var(--danger); cursor:pointer; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+    .muted { color:var(--muted); font-size:12px; }
+    .badge { font-size:11px; padding:2px 6px; border-radius:999px; background:#0f172a; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <aside>
+    <h1>Slopstack Admin <span class="badge">Blood</span></h1>
+    <div class="muted">Collections</div>
+    <div id="collections-nav"></div>
+    <hr style="border-color:var(--border);width:100%" />
+    <button class="nav-btn" onclick="showView('logs')">Audit Logs</button>
+    <button class="nav-btn" onclick="showView('settings')">Settings &amp; SSO</button>
+    <a class="nav-btn" href="/docs" target="_blank" style="text-decoration:none">OpenAPI Docs ↗</a>
+    <div style="margin-top:auto">
+      <button class="nav-btn" onclick="logout()">Sign Out</button>
+    </div>
+  </aside>
+  <main>
+    <div id="auth-box" class="card" style="max-width:420px;display:none">
+      <h2>Admin Sign In</h2>
+      <p class="muted">Sign in with an admin account to manage collections, logs, and settings.</p>
+      <div class="row"><input id="email" placeholder="admin@example.com" style="flex:1" /></div>
+      <div class="row"><input id="password" type="password" placeholder="Password" style="flex:1" /></div>
+      <div class="row"><button class="primary" onclick="login()">Sign In</button><span id="auth-err" class="muted" style="color:var(--danger)"></span></div>
+    </div>
+    <div id="app-view" style="display:none">
+      <div class="row" style="justify-content:space-between">
+        <h2 id="view-title">Collections</h2>
+        <div class="row">
+          <input id="search" placeholder="Filter rows..." oninput="renderTable()" />
+          <button class="primary" onclick="refreshCurrent()">Refresh</button>
+        </div>
+      </div>
+      <div id="view-body" class="card"></div>
+    </div>
+  </main>
+  <script>
+    let token = localStorage.getItem('slopstack_admin_token') || '';
+    let activeCollection = 'users';
+    let activeView = 'collection';
+    let currentItems = [];
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      if (res.status === 401 || res.status === 403) { showAuth(); throw new Error('Unauthorized'); }
+      if (res.status === 204) return null;
+      return res.json();
+    }
+    function showAuth() {
+      document.getElementById('auth-box').style.display = 'block';
+      document.getElementById('app-view').style.display = 'none';
+    }
+    async function login() {
+      const identity = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      try {
+        const res = await fetch('/api/collections/users/auth-with-password', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identity, password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Login failed');
+        token = data.token;
+        localStorage.setItem('slopstack_admin_token', token);
+        init();
+      } catch (e) { document.getElementById('auth-err').textContent = e.message; }
+    }
+    function logout() { token = ''; localStorage.removeItem('slopstack_admin_token'); showAuth(); }
+    async function init() {
+      if (!token) { showAuth(); return; }
+      try {
+        const cols = await api('/api/admin/collections');
+        document.getElementById('auth-box').style.display = 'none';
+        document.getElementById('app-view').style.display = 'block';
+        const nav = document.getElementById('collections-nav');
+        nav.innerHTML = cols.map(c =>
+          `<button class="nav-btn $${c.name===activeCollection && activeView==='collection'?'active':''}" onclick="selectCollection('$${c.name}')"><span>$${c.name}</span><span class="badge">$${c.count}</span></button>`
+        ).join('');
+        refreshCurrent();
+      } catch (_) {}
+    }
+    function selectCollection(name) { activeCollection = name; activeView = 'collection'; init(); }
+    function showView(v) { activeView = v; refreshCurrent(); }
+    async function refreshCurrent() {
+      const body = document.getElementById('view-body');
+      if (activeView === 'collection') {
+        document.getElementById('view-title').textContent = 'Collection: ' + activeCollection;
+        const data = await api('/api/collections/' + activeCollection + '/records');
+        currentItems = data.items || [];
+        renderTable();
+      } else if (activeView === 'logs') {
+        document.getElementById('view-title').textContent = 'Audit Logs';
+        const logs = await api('/api/admin/logs');
+        body.innerHTML = logs.length ? `<table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Metadata</th></tr></thead><tbody>` +
+          logs.map(l => `<tr><td>$${l.created}</td><td>$${l.actor}</td><td>$${l.action}</td><td><code>$${l.metadata}</code></td></tr>`).join('') +
+          `</tbody></table>` : '<p class="muted">No audit logs recorded yet.</p>';
+      } else if (activeView === 'settings') {
+        document.getElementById('view-title').textContent = 'Settings & SSO';
+        const [policy, sso, health] = await Promise.all([api('/api/auth/policy'), api('/api/admin/sso'), api('/api/health')]);
+        body.innerHTML = `<div class="row"><strong>Health:</strong> <span>$${health.message}</span></div>` +
+          `<div class="row"><strong>Registration Enabled:</strong> <span>$${policy.registrationEnabled}</span></div>` +
+          `<div class="row"><strong>Require Verified Email:</strong> <span>$${policy.requireVerifiedEmail}</span></div>` +
+          `<div class="row"><strong>SSO Enabled:</strong> <input type="checkbox" id="sso-en" $${sso.enabled?'checked':''} /> <button class="primary" onclick="saveSso()">Save SSO</button></div>`;
+      }
+    }
+    async function saveSso() {
+      const enabled = document.getElementById('sso-en').checked;
+      await api('/api/admin/sso', { method: 'PATCH', body: JSON.stringify({ enabled, providers_json: '[]' }) });
+      refreshCurrent();
+    }
+    function renderTable() {
+      const q = (document.getElementById('search').value || '').toLowerCase();
+      const filtered = currentItems.filter(r => !q || JSON.stringify(r).toLowerCase().includes(q));
+      const body = document.getElementById('view-body');
+      if (!filtered.length) { body.innerHTML = '<p class="muted">No records found.</p>'; return; }
+      const keys = Object.keys(filtered[0]);
+      body.innerHTML = `<table><thead><tr>$${keys.map(k => `<th>$${k}</th>`).join('')}<th>Actions</th></tr></thead><tbody>` +
+        filtered.map(r => `<tr>$${keys.map(k => `<td>$${String(r[k] ?? '')}</td>`).join('')}<td><button class="danger" onclick="delRecord('$${r.id}')">Delete</button></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    async function delRecord(id) {
+      if (!confirm('Delete record ' + id + '?')) return;
+      await api('/api/collections/' + activeCollection + '/records/' + id, { method: 'DELETE' });
+      init();
+    }
+    init();
+  </script>
+</body>
+</html>
+"""
+}

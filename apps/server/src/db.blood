@@ -1,0 +1,160 @@
+namespace piggybudget_server
+
+pub fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer db.close()
+    ensure_schema(mut db)?
+    ensure_finance_schema(mut db)?
+    move db
+}
+
+pub fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            verified INTEGER NOT NULL DEFAULT 0,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            preferences TEXT NOT NULL DEFAULT '{}',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS organizations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner TEXT NOT NULL DEFAULT '',
+            settings TEXT NOT NULL DEFAULT '{}',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            organization TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS permissions (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            category TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS group_permissions (
+            id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL,
+            permission TEXT NOT NULL,
+            denied INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS user_permissions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            permission TEXT NOT NULL,
+            denied INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS group_members (
+            id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS todos (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            priority TEXT NOT NULL DEFAULT 'Medium',
+            completed INTEGER NOT NULL DEFAULT 0,
+            due_date TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            metadata TEXT NOT NULL DEFAULT '{}',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS sso_settings (
+            id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            providers_json TEXT NOT NULL DEFAULT '[]',
+            updated TEXT NOT NULL
+        )
+    """)?
+
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS sso_link_intents (
+            intent TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            expires_at_ns INTEGER NOT NULL
+        )
+    """)?
+}
+
+pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    if rows.cell(row, col) is .Some(v) {
+        return v.as_str() ?? ""
+    }
+    ""
+}
+
+pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    if rows.cell(row, col) is .Some(v) {
+        return v.as_i64() ?? 0
+    }
+    0
+}
+
+pub fn cell_bool(rows: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    cell_i64(rows, row, col) != 0
+}
+
+pub fn now_rfc3339() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    std.text.show(ns / 1_000_000_000)
+}
+
+pub fn generate_id() -> str needs { std.sys.Random } {
+    let buf = std.sys.Random.bytes(8) catch { _ => Vec.filled(8, 7u8) }
+    std.enc.hex_str(buf.view_of())[0..15].clone()
+}

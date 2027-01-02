@@ -16,7 +16,7 @@
     "deploy": "node scripts/deploy.js",
     "release": "node scripts/release.js",
     "generate": "pnpm generate:api && pnpm generate:client",
-    "generate:api": "go run ./apps/server/cmd/piggybudget openapi export",
+    "generate:api": "cd apps/server && blood run -- openapi export",
     "generate:client": "pnpm --filter @piggybudget/web generate:client",
     "test:compatibility": "sh scripts/backup-restore-smoke-test.sh",
     "test:e2e": "sh scripts/e2e.sh",

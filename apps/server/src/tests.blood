@@ -1,0 +1,166 @@
+namespace piggybudget_server
+
+priv fn test_config() -> Config {
+    Config {
+        http_address: "127.0.0.1:8090"
+        public_url: "http://localhost:8090"
+        secure_cookies: false
+        registration_enabled: true
+        sso_only: false
+        require_verified_email: false
+        log_level: "info"
+        storage_path: "test.db"
+        public_dir: "apps/web/dist"
+        jwt_secret: "test-secret-key-with-at-least-32-bytes!!"
+        version: "0.1.0-blood"
+        development: true
+    }
+}
+
+test "parse_port extracts port or defaults to 8090" {
+    assert parse_port("0.0.0.0:8090") == 8090u16
+    assert parse_port("127.0.0.1:18090") == 18090u16
+    assert parse_port("invalid") == 8090u16
+}
+
+test "auth registration, password login, and bearer verification" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, crypto.Unaudited } {
+        let cfg = test_config()
+        let db = open_db("auth.db")?
+        defer db.close()
+
+        let user = register_user(mut db, cfg, RegisterUserInput {
+            email: "Alice@Example.com"
+            password: "password123"
+            passwordConfirm: .Some("password123")
+            display_name: .Some("Alice")
+        }, false)?
+        assert user.email == "alice@example.com"
+        assert !user.isAdmin
+        assert !user.disabled
+
+        let auth = auth_with_password(mut db, cfg, AuthPasswordInput {
+            identity: "alice@example.com"
+            password: "password123"
+        })?
+        assert !auth.token.is_empty()
+        assert auth.record.id == user.id
+
+        let verified = authenticate_bearer(mut db, cfg, auth.token)?
+        assert verified.id == user.id
+    }
+}
+
+test "rbac direct deny overrides admin and group allow" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, crypto.Unaudited } {
+        let cfg = test_config()
+        let db = open_db("rbac.db")?
+        defer db.close()
+
+        let user = register_user(mut db, cfg, RegisterUserInput {
+            email: "bob@example.com"
+            password: "password123"
+            passwordConfirm: .None
+            display_name: .None
+        }, false)?
+
+        assert !has_permission(mut db, user, false, "todos.manage")?
+        assert has_permission(mut db, user, true, "todos.manage")?
+
+        let _ = db.exec_params(
+            "INSERT INTO user_permissions (id, user_id, permission, denied, created, updated) VALUES ('p1', ?, 'todos.manage', 1, '2026-01-01', '2026-01-01')",
+            [bsqlite.OwnedVal.text(user.id)],
+        )?
+        assert !has_permission(mut db, user, true, "todos.manage")?
+    }
+}
+
+test "todos CRUD and owner isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, crypto.Unaudited } {
+        let cfg = test_config()
+        let db = open_db("todos.db")?
+        defer db.close()
+
+        let created = create_todo(mut db, "user-1", TodoWrite {
+            title: .Some("Ship Blood backend")
+            description: .Some("Rebuild PocketBase + Slopstack")
+            priority: .Some("High")
+            completed: .None
+            due_date: .Some("2026-12-31")
+        })?
+        assert created.title == "Ship Blood backend"
+        assert created.priority == "High"
+        assert !created.completed
+
+        let listed = list_todos(mut db, "user-1")?
+        assert listed.len() == 1
+
+        let other_listed = list_todos(mut db, "user-2")?
+        assert other_listed.len() == 0
+
+        let updated = update_todo(mut db, "user-1", created.id, TodoWrite {
+            title: .None
+            description: .None
+            priority: .None
+            completed: .Some(true)
+            due_date: .None
+        })?
+        assert updated.completed
+
+        delete_todo(mut db, "user-1", created.id)?
+        assert list_todos(mut db, "user-1")?.len() == 0
+    }
+}
+
+test "user preferences defaults and patch" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, crypto.Unaudited } {
+        let cfg = test_config()
+        let db = open_db("prefs.db")?
+        defer db.close()
+
+        let user = register_user(mut db, cfg, RegisterUserInput {
+            email: "carol@example.com"
+            password: "password123"
+            passwordConfirm: .None
+            display_name: .None
+        }, false)?
+
+        let defaults = get_user_preferences(mut db, user.id)?
+        assert defaults.theme == "light"
+        assert defaults.navigation == "sidebar"
+
+        let updated = patch_user_preferences(mut db, user.id, move UserPreferencesPatch {
+            locale: .None
+            timeZone: .None
+            dateFormat: .None
+            timeFormat: .Some("24h")
+            theme: .Some("dark")
+            navigation: .None
+            themeTokens: .None
+            motion: .None
+        })?
+        assert updated.theme == "dark"
+        assert updated.timeFormat == "24h"
+    }
+}
+
+test "openapi export writes valid 3.1.0 json" {
+    provide { std.sys.MemFs } {
+        let cfg = test_config()
+        let path = export_openapi(cfg)?
+        assert path == "openapi/openapi.json"
+        let content = std.sys.Fs.read_text(path)?
+        assert content.contains("\"openapi\": \"3.1.0\"")
+        assert content.contains("\"operationId\": \"listTodos\"")
+        assert content.contains("\"operationId\": \"getMyPreferences\"")
+    }
+}
+
+test "admin dashboard gui and collection whitelist" {
+    let html = admin_dashboard_html()
+    assert html.contains("Slopstack Admin")
+    assert html.contains("/api/admin/collections")
+    assert is_valid_collection("users")
+    assert is_valid_collection("todos")
+    assert !is_valid_collection("drop_table")
+}

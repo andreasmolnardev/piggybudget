@@ -1,0 +1,154 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct CollectionSummary {
+    pub name: str
+    pub kind: str
+    pub count: i64
+    pub fields: Vec<str>
+}
+
+@derive(std.Json)
+pub struct SsoSettings {
+    pub enabled: bool
+    pub providers_json: str
+}
+
+@derive(std.Json)
+pub struct AuditLogEntry {
+    pub id: str
+    pub actor: str
+    pub action: str
+    pub metadata: str
+    pub created: str
+}
+
+pub fn is_valid_collection(name: str) -> bool {
+    match name {
+        "users" | "organizations" | "groups" | "permissions"
+        | "group_permissions" | "user_permissions" | "group_members"
+        | "todos" | "audit_logs" | "sso_settings" | "sso_link_intents" => true
+        _ => false
+    }
+}
+
+pub fn list_collections(mut db: bsqlite.Database) -> Vec<CollectionSummary> needs { std.sys.Fs } {
+    let names = [
+        "users", "todos", "organizations", "groups", "permissions",
+        "group_permissions", "user_permissions", "group_members", "audit_logs",
+    ]
+    let out: Vec<CollectionSummary> = []
+    for i in 0..names.len() {
+        let name = names[i]
+        let count = count_rows(mut db, name)
+        let kind = if name == "users" { "auth" } else { "base" }
+        out.push(CollectionSummary {
+            name: name.clone()
+            kind: kind
+            count: count
+            fields: collection_fields(name)
+        })
+    }
+    out
+}
+
+priv fn count_rows(mut db: bsqlite.Database, table: str) -> i64 needs { std.sys.Fs } {
+    let rows = db.query("SELECT COUNT(*) FROM $table") catch { _ => return 0 }
+    if rows.is_empty() {
+        return 0
+    }
+    cell_i64(rows, 0, 0)
+}
+
+priv fn collection_fields(name: str) -> Vec<str> {
+    match name {
+        "users" => ["id", "email", "display_name", "verified", "disabled", "is_admin", "created", "updated"]
+        "todos" => ["id", "owner", "title", "description", "priority", "completed", "due_date", "created", "updated"]
+        "organizations" => ["id", "name", "owner", "settings", "created", "updated"]
+        "groups" => ["id", "name", "description", "organization", "created", "updated"]
+        "permissions" => ["id", "name", "category", "created", "updated"]
+        "group_permissions" => ["id", "group_id", "permission", "denied", "created", "updated"]
+        "user_permissions" => ["id", "user_id", "permission", "denied", "created", "updated"]
+        "group_members" => ["id", "group_id", "user_id", "created", "updated"]
+        "audit_logs" => ["id", "actor", "action", "metadata", "created", "updated"]
+        _ => ["id"]
+    }
+}
+
+pub fn list_collection_json(mut db: bsqlite.Database, table: str) -> str needs { std.sys.Fs } {
+    if !is_valid_collection(table) {
+        return "{\"page\":1,\"perPage\":50,\"totalItems\":0,\"items\":[]}"
+    }
+    let fields = collection_fields(table)
+    let cols = std.text.join(fields, ", ")
+    let rows = db.query("SELECT $cols FROM $table ORDER BY rowid DESC LIMIT 100") catch {
+        _ => return "{\"page\":1,\"perPage\":50,\"totalItems\":0,\"items\":[]}"
+    }
+    let items: Vec<str> = []
+    for r in 0..rows.len() {
+        let pairs: Vec<str> = []
+        for c in 0..fields.len() {
+            let key = fields[c]
+            let val = cell_str(rows, r, c)
+            let escaped = std.json.encode(val)
+            pairs.push("\"$key\":$escaped")
+        }
+        let obj = std.text.join(pairs, ",")
+        items.push("{$obj}")
+    }
+    let joined = std.text.join(items, ",")
+    let total = rows.len()
+    "{\"page\":1,\"perPage\":100,\"totalItems\":$total,\"items\":[$joined]}"
+}
+
+pub fn delete_collection_record(mut db: bsqlite.Database, table: str, id: str) -> bool needs { std.sys.Fs } {
+    if !is_valid_collection(table) {
+        return false
+    }
+    let _ = db.exec_params("DELETE FROM $table WHERE id = ?", [bsqlite.OwnedVal.text(id)]) catch { _ => return false }
+    true
+}
+
+pub fn get_sso_settings(mut db: bsqlite.Database) -> SsoSettings needs { std.sys.Fs } {
+    let rows = db.query("SELECT enabled, providers_json FROM sso_settings WHERE id = 'default' LIMIT 1") catch {
+        _ => return SsoSettings { enabled: false, providers_json: "[]" }
+    }
+    if rows.is_empty() {
+        return SsoSettings { enabled: false, providers_json: "[]" }
+    }
+    SsoSettings {
+        enabled: cell_bool(rows, 0, 0)
+        providers_json: cell_str(rows, 0, 1)
+    }
+}
+
+pub fn save_sso_settings(mut db: bsqlite.Database, settings: SsoSettings) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let now = now_rfc3339()
+    let enabled_int: i64 = if settings.enabled { 1 } else { 0 }
+    let _ = db.exec_params(
+        "INSERT OR REPLACE INTO sso_settings (id, enabled, providers_json, updated) VALUES ('default', ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(enabled_int),
+            bsqlite.OwnedVal.text(settings.providers_json),
+            bsqlite.OwnedVal.text(now),
+        ],
+    ) catch { _ => return false }
+    true
+}
+
+pub fn list_audit_logs(mut db: bsqlite.Database) -> Vec<AuditLogEntry> needs { std.sys.Fs } {
+    let rows = db.query("SELECT id, actor, action, metadata, created FROM audit_logs ORDER BY created DESC LIMIT 100") catch {
+        _ => return []
+    }
+    let out: Vec<AuditLogEntry> = []
+    for i in 0..rows.len() {
+        out.push(AuditLogEntry {
+            id: cell_str(rows, i, 0)
+            actor: cell_str(rows, i, 1)
+            action: cell_str(rows, i, 2)
+            metadata: cell_str(rows, i, 3)
+            created: cell_str(rows, i, 4)
+        })
+    }
+    out
+}
