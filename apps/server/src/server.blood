@@ -1,0 +1,317 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct HealthResponse {
+    pub code: u16
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct AuthPolicyResponse {
+    pub registrationEnabled: bool
+    pub requireVerifiedEmail: bool
+}
+
+@derive(std.Json)
+pub struct AuthMethodsPassword {
+    pub enabled: bool
+    pub identityFields: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AuthMethodsOAuth2 {
+    pub enabled: bool
+    pub providers: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AuthMethodsResponse {
+    pub password: AuthMethodsPassword
+    pub oauth2: AuthMethodsOAuth2
+}
+
+const ROUTE_HEALTH: u32 = 1
+const ROUTE_AUTH_POLICY: u32 = 2
+const ROUTE_OPENAPI_JSON: u32 = 3
+const ROUTE_DOCS: u32 = 4
+const ROUTE_USERS_AUTH_METHODS: u32 = 10
+const ROUTE_USERS_REGISTER: u32 = 11
+const ROUTE_USERS_AUTH_PASSWORD: u32 = 12
+const ROUTE_USERS_AUTH_REFRESH: u32 = 13
+const ROUTE_TODOS_LIST: u32 = 20
+const ROUTE_TODOS_CREATE: u32 = 21
+const ROUTE_TODOS_GET: u32 = 22
+const ROUTE_TODOS_UPDATE: u32 = 23
+const ROUTE_TODOS_DELETE: u32 = 24
+const ROUTE_PREFS_GET: u32 = 30
+const ROUTE_PREFS_PATCH: u32 = 31
+const ROUTE_ADMIN_UI: u32 = 40
+const ROUTE_ADMIN_UI_SLASH: u32 = 41
+const ROUTE_ADMIN_COLLECTIONS: u32 = 42
+const ROUTE_ADMIN_LOGS: u32 = 43
+const ROUTE_ADMIN_SSO_GET: u32 = 44
+const ROUTE_ADMIN_SSO_PATCH: u32 = 45
+const ROUTE_COLLECTION_LIST: u32 = 46
+const ROUTE_COLLECTION_DELETE: u32 = 47
+const ROUTE_FINANCE_ACCOUNTS_LIST: u32 = 50
+const ROUTE_FINANCE_ACCOUNTS_CREATE: u32 = 51
+const ROUTE_FINANCE_TX_LIST: u32 = 52
+const ROUTE_FINANCE_TX_CREATE: u32 = 53
+const ROUTE_FINANCE_BUDGETS_LIST: u32 = 54
+const ROUTE_FINANCE_GOALS_LIST: u32 = 55
+
+pub fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/api/health", ROUTE_HEALTH)?
+    b.add(http.Method.Get, "/api/auth/policy", ROUTE_AUTH_POLICY)?
+    b.add(http.Method.Get, "/openapi.json", ROUTE_OPENAPI_JSON)?
+    b.add(http.Method.Get, "/docs", ROUTE_DOCS)?
+
+    b.add(http.Method.Get, "/api/collections/users/auth-methods", ROUTE_USERS_AUTH_METHODS)?
+    b.add(http.Method.Post, "/api/collections/users/records", ROUTE_USERS_REGISTER)?
+    b.add(http.Method.Post, "/api/collections/users/auth-with-password", ROUTE_USERS_AUTH_PASSWORD)?
+    b.add(http.Method.Post, "/api/collections/users/auth-refresh", ROUTE_USERS_AUTH_REFRESH)?
+
+    b.add(http.Method.Get, "/api/todos", ROUTE_TODOS_LIST)?
+    b.add(http.Method.Post, "/api/todos", ROUTE_TODOS_CREATE)?
+    b.add(http.Method.Get, "/api/todos/{id}", ROUTE_TODOS_GET)?
+    b.add(http.Method.Patch, "/api/todos/{id}", ROUTE_TODOS_UPDATE)?
+    b.add(http.Method.Delete, "/api/todos/{id}", ROUTE_TODOS_DELETE)?
+
+    b.add(http.Method.Get, "/api/me/preferences", ROUTE_PREFS_GET)?
+    b.add(http.Method.Patch, "/api/me/preferences", ROUTE_PREFS_PATCH)?
+
+    b.add(http.Method.Get, "/_", ROUTE_ADMIN_UI)?
+    b.add(http.Method.Get, "/_/", ROUTE_ADMIN_UI_SLASH)?
+    b.add(http.Method.Get, "/api/admin/collections", ROUTE_ADMIN_COLLECTIONS)?
+    b.add(http.Method.Get, "/api/admin/logs", ROUTE_ADMIN_LOGS)?
+    b.add(http.Method.Get, "/api/admin/sso", ROUTE_ADMIN_SSO_GET)?
+    b.add(http.Method.Patch, "/api/admin/sso", ROUTE_ADMIN_SSO_PATCH)?
+    b.add(http.Method.Get, "/api/collections/{collection}/records", ROUTE_COLLECTION_LIST)?
+    b.add(http.Method.Delete, "/api/collections/{collection}/records/{id}", ROUTE_COLLECTION_DELETE)?
+
+    b.add(http.Method.Get, "/api/finance/accounts", ROUTE_FINANCE_ACCOUNTS_LIST)?
+    b.add(http.Method.Post, "/api/finance/accounts", ROUTE_FINANCE_ACCOUNTS_CREATE)?
+    b.add(http.Method.Get, "/api/finance/transactions", ROUTE_FINANCE_TX_LIST)?
+    b.add(http.Method.Post, "/api/finance/transactions", ROUTE_FINANCE_TX_CREATE)?
+    b.add(http.Method.Get, "/api/finance/budgets", ROUTE_FINANCE_BUDGETS_LIST)?
+    b.add(http.Method.Get, "/api/finance/goals", ROUTE_FINANCE_GOALS_LIST)?
+}
+
+pub fn handle_request(mut db: bsqlite.Database, config: Config, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    match req.route_id() {
+        ROUTE_HEALTH => http.Response.json(200, HealthResponse { code: 200, message: "API is healthy." })
+        ROUTE_AUTH_POLICY => http.Response.json(200, AuthPolicyResponse {
+            registrationEnabled: config.registration_enabled
+            requireVerifiedEmail: config.require_verified_email
+        })
+        ROUTE_OPENAPI_JSON => http.Response.ok(openapi_document(config)).with_content_type("application/json; charset=utf-8")
+        ROUTE_DOCS => http.Response.ok(docs_html()).with_content_type("text/html; charset=utf-8")
+        ROUTE_USERS_AUTH_METHODS => http.Response.json(200, AuthMethodsResponse {
+            password: AuthMethodsPassword { enabled: !config.sso_only, identityFields: ["email"] }
+            oauth2: AuthMethodsOAuth2 { enabled: false, providers: [] }
+        })
+        ROUTE_USERS_REGISTER => handle_register(mut db, config, req)
+        ROUTE_USERS_AUTH_PASSWORD => handle_auth_password(mut db, config, req)
+        ROUTE_USERS_AUTH_REFRESH => handle_auth_refresh(mut db, config, req)
+        ROUTE_TODOS_LIST => handle_todos_list(mut db, config, req)
+        ROUTE_TODOS_CREATE => handle_todos_create(mut db, config, req)
+        ROUTE_TODOS_GET => handle_todos_get(mut db, config, req)
+        ROUTE_TODOS_UPDATE => handle_todos_update(mut db, config, req)
+        ROUTE_TODOS_DELETE => handle_todos_delete(mut db, config, req)
+        ROUTE_PREFS_GET => handle_prefs_get(mut db, config, req)
+        ROUTE_PREFS_PATCH => handle_prefs_patch(mut db, config, req)
+        ROUTE_ADMIN_UI | ROUTE_ADMIN_UI_SLASH => http.Response.ok(admin_dashboard_html()).with_content_type("text/html; charset=utf-8")
+        ROUTE_ADMIN_COLLECTIONS => handle_admin_collections(mut db, config, req)
+        ROUTE_ADMIN_LOGS => handle_admin_logs(mut db, config, req)
+        ROUTE_ADMIN_SSO_GET => handle_admin_sso_get(mut db, config, req)
+        ROUTE_ADMIN_SSO_PATCH => handle_admin_sso_patch(mut db, config, req)
+        ROUTE_COLLECTION_LIST => handle_collection_list(mut db, config, req)
+        ROUTE_COLLECTION_DELETE => handle_collection_delete(mut db, config, req)
+        ROUTE_FINANCE_ACCOUNTS_LIST => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            http.Response.json(200, list_finance_accounts(mut db, user.id))
+        }
+        ROUTE_FINANCE_ACCOUNTS_CREATE => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            let input = req.json<FinanceAccountWrite>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid account body") }
+            if create_finance_account(mut db, user.id, move input) is .Some(acc) {
+                return http.Response.json(201, acc)
+            }
+            http.Response.error_json(400, "bad_request", "could not create account")
+        }
+        ROUTE_FINANCE_TX_LIST => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            http.Response.json(200, list_finance_transactions(mut db, user.id))
+        }
+        ROUTE_FINANCE_TX_CREATE => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            let input = req.json<FinanceTransactionWrite>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid transaction body") }
+            if create_finance_transaction(mut db, user.id, move input) is .Some(tx) {
+                return http.Response.json(201, tx)
+            }
+            http.Response.error_json(400, "bad_request", "could not create transaction")
+        }
+        ROUTE_FINANCE_BUDGETS_LIST => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            http.Response.json(200, list_finance_budgets(mut db, user.id))
+        }
+        ROUTE_FINANCE_GOALS_LIST => {
+            let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+            http.Response.json(200, list_finance_goals(mut db, user.id))
+        }
+        _ => serve_static_spa(config, req)
+    }
+}
+
+priv fn serve_static_spa(config: Config, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let raw_path = std.text.from_utf8_slice(req.path()) catch { _ => "/" }
+    let root = std.path.OsPath.from_str(config.public_dir)
+    let resp = http.serve_file(root, raw_path, req)
+    if resp.status == 404 && !raw_path.starts_with("/api/") {
+        return http.serve_file(root, "/index.html", req)
+    }
+    resp
+}
+
+priv fn require_user(mut db: bsqlite.Database, config: Config, req: http.Request) -> UserRecord needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } fails { AuthError } {
+    let .Some(token) = req.bearer() else {
+        fail .Unauthorized("missing bearer token")
+    }
+    authenticate_bearer(mut db, config, token)?
+}
+
+priv fn auth_error_response(err: AuthError) -> http.Response {
+    match err {
+        AuthError.BadRequest(msg) => http.Response.error_json(400, "bad_request", msg)
+        AuthError.Unauthorized(msg) => http.Response.error_json(401, "unauthorized", msg)
+        AuthError.Forbidden(msg) => http.Response.error_json(403, "forbidden", msg)
+        AuthError.Internal(msg) => http.Response.error_json(500, "internal_error", msg)
+    }
+}
+
+priv fn todo_error_response(err: TodoError) -> http.Response {
+    match err {
+        TodoError.BadRequest(msg) => http.Response.error_json(400, "bad_request", msg)
+        TodoError.NotFound(msg) => http.Response.error_json(404, "not_found", msg)
+        TodoError.Internal(msg) => http.Response.error_json(500, "internal_error", msg)
+    }
+}
+
+priv fn handle_register(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    let input = req.json<RegisterUserInput>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid registration body") }
+    let user = register_user(mut db, config, input, false) catch { e => return auth_error_response(e) }
+    http.Response.json(200, user)
+}
+
+priv fn handle_auth_password(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let input = req.json<AuthPasswordInput>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid auth body") }
+    let auth = auth_with_password(mut db, config, input) catch { e => return auth_error_response(e) }
+    http.Response.json(200, auth)
+}
+
+priv fn handle_auth_refresh(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let token = issue_token(user.id, config) catch { e => return auth_error_response(e) }
+    http.Response.json(200, AuthResponse { token: token, record: user })
+}
+
+priv fn handle_todos_list(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let items = list_todos(mut db, user.id) catch { e => return todo_error_response(e) }
+    http.Response.json(200, items)
+}
+
+priv fn handle_todos_create(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let input = req.json<TodoWrite>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid todo body") }
+    let created = create_todo(mut db, user.id, input) catch { e => return todo_error_response(e) }
+    http.Response.json(201, created)
+}
+
+priv fn handle_todos_get(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let .Some(id) = req.param(0) else { return http.Response.error_json(400, "bad_request", "missing todo id") }
+    let item = get_todo(mut db, user.id, id) catch { e => return todo_error_response(e) }
+    http.Response.json(200, item)
+}
+
+priv fn handle_todos_update(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let .Some(id) = req.param(0) else { return http.Response.error_json(400, "bad_request", "missing todo id") }
+    let input = req.json<TodoWrite>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid todo body") }
+    let updated = update_todo(mut db, user.id, id, input) catch { e => return todo_error_response(e) }
+    http.Response.json(200, updated)
+}
+
+priv fn handle_todos_delete(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let .Some(id) = req.param(0) else { return http.Response.error_json(400, "bad_request", "missing todo id") }
+    delete_todo(mut db, user.id, id) catch { e => return todo_error_response(e) }
+    http.Response.no_content()
+}
+
+priv fn handle_prefs_get(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let prefs = get_user_preferences(mut db, user.id) catch { _ => return http.Response.error_json(500, "internal_error", "could not load preferences") }
+    http.Response.json(200, prefs)
+}
+
+priv fn handle_prefs_patch(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let user = require_user(mut db, config, req) catch { e => return auth_error_response(e) }
+    let patch = req.json<UserPreferencesPatch>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid preferences body") }
+    let prefs = patch_user_preferences(mut db, user.id, move patch) catch {
+        PreferencesError.BadRequest(msg) => return http.Response.error_json(400, "bad_request", msg)
+        PreferencesError.Internal(msg) => return http.Response.error_json(500, "internal_error", msg)
+    }
+    http.Response.json(200, prefs)
+}
+
+priv fn require_admin(mut db: bsqlite.Database, config: Config, req: http.Request) -> UserRecord needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } fails { AuthError } {
+    let user = require_user(mut db, config, req)?
+    if !user.isAdmin {
+        fail .Forbidden("admin access required")
+    }
+    user
+}
+
+priv fn handle_admin_collections(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    http.Response.json(200, list_collections(mut db))
+}
+
+priv fn handle_admin_logs(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    http.Response.json(200, list_audit_logs(mut db))
+}
+
+priv fn handle_admin_sso_get(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    http.Response.json(200, get_sso_settings(mut db))
+}
+
+priv fn handle_admin_sso_patch(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    let input = req.json<SsoSettings>() catch { _ => return http.Response.error_json(400, "bad_request", "invalid sso settings") }
+    let _ = save_sso_settings(mut db, input)
+    http.Response.json(200, get_sso_settings(mut db))
+}
+
+priv fn handle_collection_list(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    let .Some(collection) = req.param(0) else { return http.Response.error_json(400, "bad_request", "missing collection") }
+    if !is_valid_collection(collection) {
+        return http.Response.error_json(404, "not_found", "collection not found")
+    }
+    let body = list_collection_json(mut db, collection)
+    http.Response.ok(body).with_content_type("application/json; charset=utf-8")
+}
+
+priv fn handle_collection_delete(mut db: bsqlite.Database, config: Config, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } {
+    let _ = require_admin(mut db, config, req) catch { e => return auth_error_response(e) }
+    let .Some(collection) = req.param(0) else { return http.Response.error_json(400, "bad_request", "missing collection") }
+    let .Some(id) = req.param(1) else { return http.Response.error_json(400, "bad_request", "missing record id") }
+    if !delete_collection_record(mut db, collection, id) {
+        return http.Response.error_json(404, "not_found", "record not found")
+    }
+    http.Response.no_content()
+}

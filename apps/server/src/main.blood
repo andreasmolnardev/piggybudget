@@ -1,0 +1,46 @@
+namespace piggybudget_server
+
+pub layer SlopstackApp(move config: Config): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let db = open_db(config.storage_path) catch {
+            _ => return http.Response.error_json(500, "internal_error", "database unavailable")
+        }
+        defer db.close()
+        handle_request(mut db, config, mut req)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.Unaudited } {
+        let args = std.os.args()
+        let config = load_config()
+
+        if args.len() >= 2 && args[0] == "openapi" && args[1] == "export" {
+            let path = export_openapi(config) catch { _ => return 1u8 }
+            let _ = std.sys.Stdio.write_out("$path\n") catch { _ => () }
+            return 0u8
+        }
+
+        if args.len() >= 1 && args[0] == "migrate" {
+            let db = open_db(config.storage_path) catch { _ => return 1u8 }
+            db.close()
+            let _ = std.sys.Stdio.write_out("migrations applied\n") catch { _ => () }
+            return 0u8
+        }
+
+        let port = parse_port(config.http_address)
+        let db = open_db(config.storage_path) catch { _ => return 1u8 }
+        db.close()
+
+        let _ = std.sys.Stdio.write_out("slopstack blood server listening on :$port\n") catch { _ => () }
+
+        provide { SlopstackApp(move config) } {
+            let _ = http.serve(port) catch { _ => return 1u8 }
+        }
+        0u8
+    }
+}

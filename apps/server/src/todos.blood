@@ -1,0 +1,217 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct Todo {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub priority: str
+    pub completed: bool
+    pub due_date: str
+    pub created: str
+    pub updated: str
+}
+
+@derive(std.Json)
+pub struct TodoWrite {
+    pub title: Option<str>
+    pub description: Option<str>
+    pub priority: Option<str>
+    pub completed: Option<bool>
+    pub due_date: Option<str>
+}
+
+pub enum TodoError {
+    BadRequest(str),
+    NotFound(str),
+    Internal(str),
+}
+
+pub fn list_todos(mut db: bsqlite.Database, owner_id: str) -> Vec<Todo> needs { std.sys.Fs } fails { TodoError } {
+    let rows = db.query_params(
+        "SELECT id, title, description, priority, completed, due_date, created, updated FROM todos WHERE owner = ? ORDER BY due_date ASC, created ASC, id ASC",
+        [bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => fail .Internal("could not list todos") }
+    let out: Vec<Todo> = []
+    for i in 0..rows.len() {
+        out.push(todo_from_row(rows, i))
+    }
+    out
+}
+
+pub fn get_todo(mut db: bsqlite.Database, owner_id: str, id: str) -> Todo needs { std.sys.Fs } fails { TodoError } {
+    let rows = db.query_params(
+        "SELECT id, title, description, priority, completed, due_date, created, updated FROM todos WHERE id = ? AND owner = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => fail .Internal("could not find todo") }
+    if rows.is_empty() {
+        fail .NotFound("todo not found")
+    }
+    todo_from_row(rows, 0)
+}
+
+pub fn create_todo(mut db: bsqlite.Database, owner_id: str, input: TodoWrite) -> Todo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { TodoError } {
+    let .Some(raw_title) = input.title else {
+        fail .BadRequest("title is required")
+    }
+    let title = validate_title(raw_title)?
+    let description = match input.description {
+        .Some(d) => validate_description(d)?
+        .None => ""
+    }
+    let priority = match input.priority {
+        .Some(p) => validate_priority(p)?
+        .None => "Medium"
+    }
+    let completed = input.completed ?? false
+    let due_date = match input.due_date {
+        .Some(d) => validate_due_date(d)?
+        .None => ""
+    }
+
+    let id = generate_id()
+    let now = now_rfc3339()
+    let completed_int: i64 = if completed { 1 } else { 0 }
+    let _ = db.exec_params(
+        "INSERT INTO todos (id, owner, title, description, priority, completed, due_date, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(owner_id),
+            bsqlite.OwnedVal.text(title),
+            bsqlite.OwnedVal.text(description),
+            bsqlite.OwnedVal.text(priority),
+            bsqlite.OwnedVal.Int(completed_int),
+            bsqlite.OwnedVal.text(due_date),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(now),
+        ],
+    ) catch { _ => fail .Internal("could not create todo") }
+
+    Todo {
+        id: id
+        title: title
+        description: description
+        priority: priority
+        completed: completed
+        due_date: due_date
+        created: now.clone()
+        updated: now
+    }
+}
+
+pub fn update_todo(mut db: bsqlite.Database, owner_id: str, id: str, input: TodoWrite) -> Todo needs { std.sys.Fs, std.sys.Clock } fails { TodoError } {
+    let current = get_todo(mut db, owner_id, id)?
+    let has_any = input.title is .Some(_)
+        || input.description is .Some(_)
+        || input.priority is .Some(_)
+        || input.completed is .Some(_)
+        || input.due_date is .Some(_)
+    if !has_any {
+        fail .BadRequest("provide at least one todo field to update")
+    }
+    let title = match input.title {
+        .Some(t) => validate_title(t)?
+        .None => current.title
+    }
+    let description = match input.description {
+        .Some(d) => validate_description(d)?
+        .None => current.description
+    }
+    let priority = match input.priority {
+        .Some(p) => validate_priority(p)?
+        .None => current.priority
+    }
+    let completed = input.completed ?? current.completed
+    let due_date = match input.due_date {
+        .Some(d) => validate_due_date(d)?
+        .None => current.due_date
+    }
+    let now = now_rfc3339()
+    let completed_int: i64 = if completed { 1 } else { 0 }
+    let _ = db.exec_params(
+        "UPDATE todos SET title = ?, description = ?, priority = ?, completed = ?, due_date = ?, updated = ? WHERE id = ? AND owner = ?",
+        [
+            bsqlite.OwnedVal.text(title),
+            bsqlite.OwnedVal.text(description),
+            bsqlite.OwnedVal.text(priority),
+            bsqlite.OwnedVal.Int(completed_int),
+            bsqlite.OwnedVal.text(due_date),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(owner_id),
+        ],
+    ) catch { _ => fail .Internal("could not update todo") }
+
+    Todo {
+        id: current.id
+        title: title
+        description: description
+        priority: priority
+        completed: completed
+        due_date: due_date
+        created: current.created
+        updated: now
+    }
+}
+
+pub fn delete_todo(mut db: bsqlite.Database, owner_id: str, id: str) needs { std.sys.Fs } fails { TodoError } {
+    let _ = get_todo(mut db, owner_id, id)?
+    let _ = db.exec_params(
+        "DELETE FROM todos WHERE id = ? AND owner = ?",
+        [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => fail .Internal("could not delete todo") }
+}
+
+priv fn validate_title(raw: str) -> str fails { TodoError } {
+    let title = raw.trim()
+    if title.is_empty() || title.len() > 200 {
+        fail .BadRequest("title must contain between 1 and 200 characters")
+    }
+    title
+}
+
+priv fn validate_description(raw: str) -> str fails { TodoError } {
+    if raw.len() > 5000 {
+        fail .BadRequest("description must be at most 5000 characters")
+    }
+    raw.trim()
+}
+
+priv fn validate_priority(raw: str) -> str fails { TodoError } {
+    let p = raw.trim()
+    match p {
+        "High" | "Medium" | "Low" => p
+        _ => fail .BadRequest("priority must be High, Medium, or Low")
+    }
+}
+
+priv fn validate_due_date(raw: str) -> str fails { TodoError } {
+    let d = raw.trim()
+    if d.is_empty() {
+        return ""
+    }
+    if d.len() != 10 || d.byte(4) != '-' || d.byte(7) != '-' {
+        fail .BadRequest("due_date must use YYYY-MM-DD")
+    }
+    let y = std.num.parse_u64(d[0..4]) catch { _ => fail .BadRequest("due_date must use YYYY-MM-DD") }
+    let m = std.num.parse_u64(d[5..7]) catch { _ => fail .BadRequest("due_date must use YYYY-MM-DD") }
+    let day = std.num.parse_u64(d[8..10]) catch { _ => fail .BadRequest("due_date must use YYYY-MM-DD") }
+    if y < 1900 || m < 1 || m > 12 || day < 1 || day > 31 {
+        fail .BadRequest("due_date must use YYYY-MM-DD")
+    }
+    d
+}
+
+priv fn todo_from_row(rows: bsqlite.RowSet, row: u64) -> Todo {
+    let priority = cell_str(rows, row, 3)
+    Todo {
+        id: cell_str(rows, row, 0)
+        title: cell_str(rows, row, 1)
+        description: cell_str(rows, row, 2)
+        priority: if priority.is_empty() { "Medium" } else { priority }
+        completed: cell_bool(rows, row, 4)
+        due_date: cell_str(rows, row, 5)
+        created: cell_str(rows, row, 6)
+        updated: cell_str(rows, row, 7)
+    }
+}

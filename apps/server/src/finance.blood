@@ -1,0 +1,262 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct FinanceAccount {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub currency: str
+    pub balance_cents: i64
+    pub is_default: bool
+    pub created: str
+    pub updated: str
+}
+
+@derive(std.Json)
+pub struct FinanceAccountWrite {
+    pub name: Option<str>
+    pub kind: Option<str>
+    pub currency: Option<str>
+    pub balance_cents: Option<i64>
+    pub is_default: Option<bool>
+}
+
+@derive(std.Json)
+pub struct FinanceTransaction {
+    pub id: str
+    pub account_id: str
+    pub category: str
+    pub description: str
+    pub amount_cents: i64
+    pub occurred_on: str
+    pub created: str
+    pub updated: str
+}
+
+@derive(std.Json)
+pub struct FinanceTransactionWrite {
+    pub account_id: Option<str>
+    pub category: Option<str>
+    pub description: Option<str>
+    pub amount_cents: Option<i64>
+    pub occurred_on: Option<str>
+}
+
+@derive(std.Json)
+pub struct FinanceBudget {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub limit_cents: i64
+    pub period: str
+    pub color: str
+    pub created: str
+    pub updated: str
+}
+
+@derive(std.Json)
+pub struct FinanceGoal {
+    pub id: str
+    pub name: str
+    pub target_cents: i64
+    pub saved_cents: i64
+    pub status: str
+    pub created: str
+    pub updated: str
+}
+
+pub fn ensure_finance_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS finance_accounts (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'checking',
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            balance_cents INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS finance_transactions (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            occurred_on TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS finance_budgets (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            limit_cents INTEGER NOT NULL DEFAULT 0,
+            period TEXT NOT NULL DEFAULT 'monthly',
+            color TEXT NOT NULL DEFAULT '#007acc',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+    let _ = db.exec("""
+        CREATE TABLE IF NOT EXISTS finance_goals (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            target_cents INTEGER NOT NULL DEFAULT 0,
+            saved_cents INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active',
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        )
+    """)?
+}
+
+pub fn list_finance_accounts(mut db: bsqlite.Database, owner_id: str) -> Vec<FinanceAccount> needs { std.sys.Fs } {
+    let rows = db.query_params(
+        "SELECT id, name, kind, currency, balance_cents, is_default, created, updated FROM finance_accounts WHERE owner = ? ORDER BY name ASC",
+        [bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => return [] }
+    let out: Vec<FinanceAccount> = []
+    for i in 0..rows.len() {
+        out.push(FinanceAccount {
+            id: cell_str(rows, i, 0)
+            name: cell_str(rows, i, 1)
+            kind: cell_str(rows, i, 2)
+            currency: cell_str(rows, i, 3)
+            balance_cents: cell_i64(rows, i, 4)
+            is_default: cell_bool(rows, i, 5)
+            created: cell_str(rows, i, 6)
+            updated: cell_str(rows, i, 7)
+        })
+    }
+    out
+}
+
+pub fn create_finance_account(mut db: bsqlite.Database, owner_id: str, move input: FinanceAccountWrite) -> Option<FinanceAccount> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(raw_name) = input.name else { return .None }
+    let name = raw_name.trim()
+    if name.is_empty() { return .None }
+    let kind = input.kind ?? "checking"
+    let currency = input.currency ?? "EUR"
+    let balance = input.balance_cents ?? 0
+    let is_def = input.is_default ?? false
+    let def_int: i64 = if is_def { 1 } else { 0 }
+    let id = generate_id()
+    let now = now_rfc3339()
+    let _ = db.exec_params(
+        "INSERT INTO finance_accounts (id, owner, name, kind, currency, balance_cents, is_default, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(owner_id),
+            bsqlite.OwnedVal.text(name),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.text(currency),
+            bsqlite.OwnedVal.Int(balance),
+            bsqlite.OwnedVal.Int(def_int),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(now),
+        ],
+    ) catch { _ => return .None }
+    .Some(FinanceAccount {
+        id: id, name: name, kind: kind, currency: currency,
+        balance_cents: balance, is_default: is_def, created: now.clone(), updated: now
+    })
+}
+
+pub fn list_finance_transactions(mut db: bsqlite.Database, owner_id: str) -> Vec<FinanceTransaction> needs { std.sys.Fs } {
+    let rows = db.query_params(
+        "SELECT id, account_id, category, description, amount_cents, occurred_on, created, updated FROM finance_transactions WHERE owner = ? ORDER BY occurred_on DESC, created DESC",
+        [bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => return [] }
+    let out: Vec<FinanceTransaction> = []
+    for i in 0..rows.len() {
+        out.push(FinanceTransaction {
+            id: cell_str(rows, i, 0)
+            account_id: cell_str(rows, i, 1)
+            category: cell_str(rows, i, 2)
+            description: cell_str(rows, i, 3)
+            amount_cents: cell_i64(rows, i, 4)
+            occurred_on: cell_str(rows, i, 5)
+            created: cell_str(rows, i, 6)
+            updated: cell_str(rows, i, 7)
+        })
+    }
+    out
+}
+
+pub fn create_finance_transaction(mut db: bsqlite.Database, owner_id: str, move input: FinanceTransactionWrite) -> Option<FinanceTransaction> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(account_id) = input.account_id else { return .None }
+    let category = input.category ?? ""
+    let description = input.description ?? ""
+    let amount = input.amount_cents ?? 0
+    let occurred_on = input.occurred_on ?? ""
+    let id = generate_id()
+    let now = now_rfc3339()
+    let _ = db.exec_params(
+        "INSERT INTO finance_transactions (id, owner, account_id, category, description, amount_cents, occurred_on, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(owner_id),
+            bsqlite.OwnedVal.text(account_id),
+            bsqlite.OwnedVal.text(category),
+            bsqlite.OwnedVal.text(description),
+            bsqlite.OwnedVal.Int(amount),
+            bsqlite.OwnedVal.text(occurred_on),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(now),
+        ],
+    ) catch { _ => return .None }
+    .Some(FinanceTransaction {
+        id: id, account_id: account_id, category: category, description: description,
+        amount_cents: amount, occurred_on: occurred_on, created: now.clone(), updated: now
+    })
+}
+
+pub fn list_finance_budgets(mut db: bsqlite.Database, owner_id: str) -> Vec<FinanceBudget> needs { std.sys.Fs } {
+    let rows = db.query_params(
+        "SELECT id, name, category, limit_cents, period, color, created, updated FROM finance_budgets WHERE owner = ? ORDER BY name ASC",
+        [bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => return [] }
+    let out: Vec<FinanceBudget> = []
+    for i in 0..rows.len() {
+        out.push(FinanceBudget {
+            id: cell_str(rows, i, 0)
+            name: cell_str(rows, i, 1)
+            category: cell_str(rows, i, 2)
+            limit_cents: cell_i64(rows, i, 3)
+            period: cell_str(rows, i, 4)
+            color: cell_str(rows, i, 5)
+            created: cell_str(rows, i, 6)
+            updated: cell_str(rows, i, 7)
+        })
+    }
+    out
+}
+
+pub fn list_finance_goals(mut db: bsqlite.Database, owner_id: str) -> Vec<FinanceGoal> needs { std.sys.Fs } {
+    let rows = db.query_params(
+        "SELECT id, name, target_cents, saved_cents, status, created, updated FROM finance_goals WHERE owner = ? ORDER BY name ASC",
+        [bsqlite.OwnedVal.text(owner_id)],
+    ) catch { _ => return [] }
+    let out: Vec<FinanceGoal> = []
+    for i in 0..rows.len() {
+        out.push(FinanceGoal {
+            id: cell_str(rows, i, 0)
+            name: cell_str(rows, i, 1)
+            target_cents: cell_i64(rows, i, 2)
+            saved_cents: cell_i64(rows, i, 3)
+            status: cell_str(rows, i, 4)
+            created: cell_str(rows, i, 5)
+            updated: cell_str(rows, i, 6)
+        })
+    }
+    out
+}

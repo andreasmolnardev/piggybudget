@@ -1,0 +1,204 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct UserRecord {
+    pub id: str
+    pub email: str
+    pub display_name: str
+    pub verified: bool
+    pub disabled: bool
+    pub isAdmin: bool
+    pub created: str
+    pub updated: str
+}
+
+@derive(std.Json)
+pub struct AuthResponse {
+    pub token: str
+    pub record: UserRecord
+}
+
+@derive(std.Json)
+pub struct AuthPasswordInput {
+    pub identity: str
+    pub password: str
+}
+
+@derive(std.Json)
+pub struct RegisterUserInput {
+    pub email: str
+    pub password: str
+    pub passwordConfirm: Option<str>
+    pub display_name: Option<str>
+}
+
+pub enum AuthError {
+    BadRequest(str),
+    Unauthorized(str),
+    Forbidden(str),
+    Internal(str),
+}
+
+pub fn hash_password(password: str, salt: str) -> str needs { crypto.Crypto } {
+    let salt_bytes = std.bytes.of_str(salt)
+    let pw_bytes = std.bytes.of_str(password)
+    let digest = crypto.Crypto.hmac_sha256(salt_bytes.view_of(), pw_bytes.view_of()) catch { _ => [0u8; 32] }
+    let hex = std.enc.hex_str(digest)
+    "$salt$$hex"
+}
+
+pub fn verify_password(password: str, stored: str) -> bool needs { crypto.Crypto } {
+    let parts = stored.split("$")
+    if parts.len() != 2 {
+        return false
+    }
+    let expected = hash_password(password, parts[0])
+    expected == stored
+}
+
+pub fn issue_token(user_id: str, config: Config) -> str needs { crypto.Crypto, std.sys.Clock } fails { AuthError } {
+    let secret = std.bytes.of_str(config.jwt_secret)
+    let key = jwt.SigningKey.hs256(secret.view_of()) catch { _ => fail .Internal("invalid jwt secret") }
+    let now_s = std.time.wall_ns() / 1_000_000_000
+    let claims = jwt.Claims.empty()
+    claims.sub = .Some(user_id.clone())
+    claims.iat = .Some(now_s)
+    claims.exp = .Some(now_s + 604800)
+    let header = jwt.Header { alg: jwt.Algorithm.HS256, typ: .Some("JWT"), kid: .None }
+    jwt.sign(header, claims, key) catch { _ => fail .Internal("failed to sign token") }
+}
+
+pub fn verify_token_user_id(token: str, config: Config) -> str needs { crypto.Crypto, std.sys.Clock } fails { AuthError } {
+    let secret = std.bytes.of_str(config.jwt_secret)
+    let key = jwt.VerifyingKey.hs256(secret.view_of()) catch { _ => fail .Internal("invalid jwt secret") }
+    let validation = jwt.Validation.new(jwt.Algorithm.HS256, std.time.wall_ns() / 1_000_000_000)
+    let verified = jwt.verify(token, key, validation) catch { _ => fail .Unauthorized("invalid or expired token") }
+    let .Some(sub) = verified.claims.sub else {
+        fail .Unauthorized("token missing subject")
+    }
+    sub
+}
+
+pub fn find_user_by_id(mut db: bsqlite.Database, id: str) -> Option<UserRecord> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(
+        "SELECT id, email, display_name, verified, disabled, is_admin, created, updated FROM users WHERE id = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(id)],
+    )?
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(user_from_row(rows, 0))
+}
+
+pub fn register_user(mut db: bsqlite.Database, config: Config, input: RegisterUserInput, is_superuser: bool) -> UserRecord needs { std.sys.Fs, std.sys.Clock, std.sys.Random, crypto.Crypto } fails { AuthError } {
+    if !is_superuser && !config.registration_enabled {
+        fail .Forbidden("registration is disabled")
+    }
+    let email = std.text.ascii_lower_str(input.email.trim())
+    if email.is_empty() || !email.contains("@") {
+        fail .BadRequest("valid email is required")
+    }
+    if input.password.len() < 8 {
+        fail .BadRequest("password must be at least 8 characters")
+    }
+    if input.passwordConfirm is .Some(confirm) {
+        if confirm != input.password {
+            fail .BadRequest("passwords do not match")
+        }
+    }
+    let existing = db.query_params(
+        "SELECT id FROM users WHERE lower(email) = lower(?) LIMIT 1",
+        [bsqlite.OwnedVal.text(email)],
+    ) catch { _ => fail .Internal("could not check email uniqueness") }
+    if !existing.is_empty() {
+        fail .BadRequest("an account already uses this email address")
+    }
+
+    let id = generate_id()
+    let salt = generate_id()
+    let pw_hash = hash_password(input.password, salt)
+    let now = now_rfc3339()
+    let display_name = match input.display_name {
+        .Some(n) => n.trim()
+        .None => ""
+    }
+    let _ = db.exec_params(
+        "INSERT INTO users (id, email, password_hash, display_name, verified, disabled, is_admin, preferences, created, updated) VALUES (?, ?, ?, ?, 0, 0, 0, '{}', ?, ?)",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(email),
+            bsqlite.OwnedVal.text(pw_hash),
+            bsqlite.OwnedVal.text(display_name),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(now),
+        ],
+    ) catch { _ => fail .Internal("could not create user") }
+
+    UserRecord {
+        id: id
+        email: email
+        display_name: display_name
+        verified: false
+        disabled: false
+        isAdmin: false
+        created: now.clone()
+        updated: now
+    }
+}
+
+pub fn auth_with_password(mut db: bsqlite.Database, config: Config, input: AuthPasswordInput) -> AuthResponse needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } fails { AuthError } {
+    let email = std.text.ascii_lower_str(input.identity.trim())
+    let rows = db.query_params(
+        "SELECT id, email, display_name, verified, disabled, is_admin, created, updated, password_hash FROM users WHERE lower(email) = lower(?) LIMIT 1",
+        [bsqlite.OwnedVal.text(email)],
+    ) catch { _ => fail .Internal("could not query user") }
+    if rows.is_empty() {
+        fail .Unauthorized("invalid credentials")
+    }
+    let pw_hash = cell_str(rows, 0, 8)
+    if !verify_password(input.password, pw_hash) {
+        fail .Unauthorized("invalid credentials")
+    }
+    let user = user_from_row(rows, 0)
+    if user.disabled {
+        fail .Forbidden("account is disabled")
+    }
+    if config.require_verified_email && !user.verified {
+        fail .Forbidden("verify your email before signing in")
+    }
+    let token = issue_token(user.id, config)?
+    AuthResponse { token: token, record: user }
+}
+
+pub fn authenticate_bearer(mut db: bsqlite.Database, config: Config, token: str) -> UserRecord needs { std.sys.Fs, std.sys.Clock, crypto.Crypto } fails { AuthError } {
+    let user_id = verify_token_user_id(token, config)?
+    let maybe_user = find_user_by_id(mut db, user_id) catch { _ => fail .Internal("could not load user") }
+    let .Some(user) = maybe_user else {
+        fail .Unauthorized("user not found")
+    }
+    if user.disabled {
+        fail .Unauthorized("account is disabled")
+    }
+    user
+}
+
+pub fn sso_only_blocks_password(config: Config, oauth_enabled: bool, provider_count: u64) -> bool {
+    config.sso_only && oauth_enabled && provider_count > 0
+}
+
+pub fn public_oauth_signup_allowed(config: Config, is_new_record: bool, superuser: bool) -> bool {
+    superuser || !is_new_record || config.registration_enabled
+}
+
+priv fn user_from_row(rows: bsqlite.RowSet, row: u64) -> UserRecord {
+    UserRecord {
+        id: cell_str(rows, row, 0)
+        email: cell_str(rows, row, 1)
+        display_name: cell_str(rows, row, 2)
+        verified: cell_bool(rows, row, 3)
+        disabled: cell_bool(rows, row, 4)
+        isAdmin: cell_bool(rows, row, 5)
+        created: cell_str(rows, row, 6)
+        updated: cell_str(rows, row, 7)
+    }
+}

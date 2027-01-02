@@ -1,0 +1,158 @@
+namespace piggybudget_server
+
+@derive(std.Json)
+pub struct ThemeTokens {
+    pub primary: str
+    pub accent: str
+    pub radius: str
+}
+
+@derive(std.Json)
+pub struct MotionPreferences {
+    pub style: str
+    pub duration: str
+    pub easing: str
+}
+
+@derive(std.Json)
+pub struct UserPreferences {
+    pub locale: str
+    pub timeZone: str
+    pub dateFormat: str
+    pub timeFormat: str
+    pub theme: str
+    pub navigation: str
+    pub themeTokens: ThemeTokens
+    pub motion: MotionPreferences
+}
+
+@derive(std.Json)
+pub struct UserPreferencesPatch {
+    pub locale: Option<str>
+    pub timeZone: Option<str>
+    pub dateFormat: Option<str>
+    pub timeFormat: Option<str>
+    pub theme: Option<str>
+    pub navigation: Option<str>
+    pub themeTokens: Option<ThemeTokens>
+    pub motion: Option<MotionPreferences>
+}
+
+pub enum PreferencesError {
+    BadRequest(str),
+    Internal(str),
+}
+
+pub fn default_user_preferences() -> UserPreferences {
+    UserPreferences {
+        locale: "en-US"
+        timeZone: "UTC"
+        dateFormat: "MMM d, yyyy"
+        timeFormat: "12h"
+        theme: "light"
+        navigation: "sidebar"
+        themeTokens: ThemeTokens { primary: "#007acc", accent: "#dbeeff", radius: "0.75rem" }
+        motion: MotionPreferences { style: "scale", duration: "normal", easing: "standard" }
+    }
+}
+
+pub fn validate_user_preferences(p: UserPreferences) fails { PreferencesError } {
+    if !is_hex_color(p.themeTokens.primary) || !is_hex_color(p.themeTokens.accent) {
+        fail .BadRequest("theme color tokens must be six-digit hex colors")
+    }
+    match p.themeTokens.radius {
+        "0.5rem" | "0.75rem" | "1rem" => ()
+        _ => fail .BadRequest("unsupported theme radius")
+    }
+    match p.motion.style {
+        "fade" | "scale" | "slide" | "none" => ()
+        _ => fail .BadRequest("unsupported motion style")
+    }
+    match p.motion.duration {
+        "fast" | "normal" | "slow" => ()
+        _ => fail .BadRequest("unsupported motion duration")
+    }
+    match p.motion.easing {
+        "standard" | "smooth" | "snappy" => ()
+        _ => fail .BadRequest("unsupported motion easing")
+    }
+    if p.timeZone.is_empty() || p.timeZone.len() > 64 {
+        fail .BadRequest("timeZone must be a valid IANA time zone")
+    }
+    match p.dateFormat {
+        "MMM d, yyyy" | "yyyy-MM-dd" | "MM/dd/yyyy" | "dd/MM/yyyy" => ()
+        _ => fail .BadRequest("unsupported dateFormat")
+    }
+    match p.timeFormat {
+        "12h" | "24h" => ()
+        _ => fail .BadRequest("timeFormat must be 12h or 24h")
+    }
+    match p.theme {
+        "light" | "dark" | "system" => ()
+        _ => fail .BadRequest("theme must be light, dark, or system")
+    }
+    match p.navigation {
+        "sidebar" | "topbar" | "rail" | "bottom" => ()
+        _ => fail .BadRequest("navigation must be sidebar, topbar, rail, or bottom")
+    }
+    if p.locale.len() < 2 || p.locale.len() > 35 {
+        fail .BadRequest("locale must be a valid locale tag")
+    }
+}
+
+pub fn get_user_preferences(mut db: bsqlite.Database, user_id: str) -> UserPreferences needs { std.sys.Fs } fails { PreferencesError } {
+    let rows = db.query_params(
+        "SELECT preferences FROM users WHERE id = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(user_id)],
+    ) catch { _ => fail .Internal("could not load preferences") }
+    if rows.is_empty() {
+        return default_user_preferences()
+    }
+    let raw = cell_str(rows, 0, 0)
+    if raw.is_empty() || raw == "{}" {
+        return default_user_preferences()
+    }
+    std.json.decode<UserPreferences>(raw) catch { _ => default_user_preferences() }
+}
+
+pub fn patch_user_preferences(mut db: bsqlite.Database, user_id: str, move patch: UserPreferencesPatch) -> UserPreferences needs { std.sys.Fs, std.sys.Clock } fails { PreferencesError } {
+    let current = get_user_preferences(mut db, user_id)?
+    let next = UserPreferences {
+        locale: patch.locale ?? current.locale
+        timeZone: patch.timeZone ?? current.timeZone
+        dateFormat: patch.dateFormat ?? current.dateFormat
+        timeFormat: patch.timeFormat ?? current.timeFormat
+        theme: patch.theme ?? current.theme
+        navigation: patch.navigation ?? current.navigation
+        themeTokens: patch.themeTokens ?? current.themeTokens
+        motion: patch.motion ?? current.motion
+    }
+    validate_user_preferences(next)?
+    let encoded = std.json.encode(next)
+    let now = now_rfc3339()
+    let _ = db.exec_params(
+        "UPDATE users SET preferences = ?, updated = ? WHERE id = ?",
+        [
+            bsqlite.OwnedVal.text(encoded),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.text(user_id),
+        ],
+    ) catch { _ => fail .Internal("could not save preferences") }
+    next
+}
+
+priv fn is_hex_color(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' {
+        return false
+    }
+    for i in 1..7u64 {
+        let b = s.byte(i)
+        let is_digit = b >= '0' && b <= '9'
+        let is_lower = b >= 'a' && b <= 'f'
+        let is_upper = b >= 'A' && b <= 'F'
+        if !is_digit && !is_lower && !is_upper {
+            return false
+        }
+    }
+    true
+}

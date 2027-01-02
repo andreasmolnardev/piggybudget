@@ -1,0 +1,35 @@
+namespace piggybudget_server
+
+/// Resolves direct user rules before group rules.
+/// A direct deny always wins; otherwise a direct allow overrides group rules,
+/// and an administrator or superuser bypasses group rules.
+pub fn has_permission(mut db: bsqlite.Database, user: UserRecord, superuser: bool, permission: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let direct = db.query_params(
+        "SELECT denied FROM user_permissions WHERE user_id = ? AND permission = ?",
+        [bsqlite.OwnedVal.text(user.id), bsqlite.OwnedVal.text(permission)],
+    )?
+    for i in 0..direct.len() {
+        if cell_bool(direct, i, 0) {
+            return false
+        }
+    }
+    if !direct.is_empty() {
+        return true
+    }
+    if superuser || user.isAdmin {
+        return true
+    }
+
+    let group_rules = db.query_params(
+        "SELECT gp.denied FROM group_permissions gp INNER JOIN group_members gm ON gm.group_id = gp.group_id WHERE gm.user_id = ? AND gp.permission = ?",
+        [bsqlite.OwnedVal.text(user.id), bsqlite.OwnedVal.text(permission)],
+    )?
+    let allowed = false
+    for i in 0..group_rules.len() {
+        if cell_bool(group_rules, i, 0) {
+            return false
+        }
+        allowed = true
+    }
+    allowed
+}
